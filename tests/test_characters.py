@@ -15,7 +15,8 @@ class CastTests(unittest.TestCase):
         return ch.render_ops(ch.build_ops(ch.freeze(pose),False,True,view),SIZE)
 
     def test_every_action_has_a_length_and_changes_the_pose(self):
-        self.assertEqual(set(ch.ACTION_MS),{'land','wave','hop','jump','dance','love','turn','lie','getup'})
+        self.assertEqual(set(ch.ACTION_MS),{'land','wave','hop','jump','dance','love','turn','lie','getup',
+                                            'cloudlie','cloudup','sitdown','standup'})
         for mood in MOODS:
             rest=ch.freeze(ch.idle_pose(ch.rest_pose(mood),0))
             for name in ch.ACTION_MS:
@@ -31,6 +32,32 @@ class CastTests(unittest.TestCase):
                 left,top,right,bottom=self.frame(pose).getchannel('A').point(lambda a:255 if a>=128 else 0).getbbox()
                 self.assertGreater(left,0,mood);self.assertGreater(top,0,mood)
                 self.assertLess(right,SIZE,mood);self.assertLess(bottom,SIZE,mood)
+
+    def test_faces_and_rests_fit_and_differ(self):
+        self.assertEqual(len(ch.FACES),25)
+        for mood in MOODS:
+            plain=ch.freeze(ch.idle_pose(ch.rest_pose(mood),0))
+            seen=set()
+            poses=[]
+            for name in ch.FACES:
+                pose=ch.expression_pose(ch.idle_pose(ch.rest_pose(mood),0),name,1.0)
+                frozen=ch.freeze(pose)
+                self.assertNotEqual(frozen,plain,f'{mood} {name}')
+                ops=ch.build_ops(frozen,False,True,'stage')
+                seen.add(tuple((op[0],op[2]) for op in ops))
+                poses.append(pose)
+            self.assertEqual(len(seen),len(ch.FACES),f'{mood}: every face looks different')
+            resting=[dict(ch.idle_pose(ch.rest_pose(mood),0),sit=1,face='meditate',h1=(-7.8,9),h2=(7.8,9)),
+                     dict(ch.idle_pose(ch.rest_pose(mood),0),lie=1,cloud=1,float=ch.CLOUD_FLOAT+4,face='asleep',zz=2)]
+            for pose in poses+resting:
+                for direction in (1,-1):
+                    pose['direction']=direction
+                    left,top,right,bottom=self.frame(pose).getchannel('A').point(lambda a:255 if a>=128 else 0).getbbox()
+                    self.assertGreater(left,0,mood);self.assertGreater(top,0,mood)
+                    self.assertLess(right,SIZE,mood);self.assertLess(bottom,SIZE,mood)
+        with self.assertRaises(KeyError):ch.expression_pose(ch.rest_pose('joy'),'grumpy',1)
+        self.assertEqual(set(ch.MOOD_FACE),set(MOODS))
+        self.assertTrue(set(ch.MOOD_FACE.values())<=set(ch.FACES))
 
     def test_jump_leaves_the_ground_and_dance_spins_and_winks(self):
         air=ch.action_pose(ch.idle_pose(ch.rest_pose('joy'),0),'jump',.5)

@@ -861,7 +861,7 @@ class App:
     def send_to_friend(self, uid, friend_name, kind, report=None):
         """Send a hi or hearts. `report(text)` shows how it went (default: MOODI says it)."""
         what = 'hi' if kind == 'hi' else 'hearts'
-        say = report or (lambda text: self.companion.note(text))
+        say = report or (lambda text: self.companion.note(text, face='worried'))
         if not self.friends or not self.friends.enabled:
             say('Friends are off. Open Friends from my right-click menu to turn them on.')
             return
@@ -887,7 +887,7 @@ class App:
         self.friends.run(task, done, report)
 
     def accept_friend(self, uid, friend_name, report=None):
-        say = report or (lambda text: self.companion.note(text))
+        say = report or (lambda text: self.companion.note(text, face='worried'))
         def done(_):
             self.friends.requests = [r for r in self.friends.requests if r['uid'] != uid]
             self.companion.mail = [m for m in self.companion.mail if not (m['kind'] == 'request' and m['uid'] == uid)]
@@ -926,7 +926,7 @@ class App:
             note = state.pop('just_updated_notes', '') or ''
             state.pop('just_updated')
             self.companion.note(f'I am updated to version {__version__}.',
-                                (note + ' ' if note else '') + 'Your journal is just as you left it.')
+                                (note + ' ' if note else '') + 'Your journal is just as you left it.', face='proud')
             try:
                 updater.save_state(self.store.folder, state)
             except OSError:
@@ -955,7 +955,7 @@ class App:
                 self.companion.note(f'MOODI is up to date (version {__version__}).')
         def failed(message):
             if manual:
-                self.companion.note('I could not check for updates.', message)
+                self.companion.note('I could not check for updates.', message, face='worried')
         self.background(updater.check, done, failed)
 
     def update_menu_index(self):
@@ -1008,11 +1008,11 @@ class App:
             backup = updater.backup_journal(self.store.db, self.store.folder, __version__)
         except (sqlite3.Error, OSError) as error:
             self.companion.note('The update did not start.', f'MOODI could not back up your journal first ({error}). '
-                                'Nothing was changed.')
+                                'Nothing was changed.', face='worried')
             return
         self.updating = True
         self.companion.note(f'Updating to version {info["version"]}…',
-                            'This takes a few seconds. Your journal is backed up.')
+                            'This takes a few seconds. Your journal is backed up.', face='excited')
         def done(result):
             state = updater.load_state(self.store.folder)
             for key in ('later_version', 'later_at'):
@@ -1035,7 +1035,7 @@ class App:
         def failed(message):
             self.updating = False
             self.companion.note('The update did not work.', f'{message} MOODI is still version {__version__} '
-                                'and your journal is safe.')
+                                'and your journal is safe.', face='worried')
         self.background(lambda: updater.update(None, self.store.folder, info['version']), done, failed)
 
     def quit(self, force=False):

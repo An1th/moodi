@@ -81,13 +81,18 @@ STYLE = {
                     jitter=0,   idle_bob=1,   idle_sway=4,  breathe=.025, idle_jitter=0, glance=True, energy=.6),
 }
 ACTION_MS = {'land': 420, 'wave': 1100, 'hop': 420, 'jump': 900, 'dance': 3600, 'love': 1500, 'turn': 320,
-             'lie': 1100, 'getup': 900}
+             'lie': 1100, 'getup': 900, 'cloudlie': 1700, 'cloudup': 1300, 'sitdown': 1100, 'standup': 900}
+# Ways to rest: the action that starts it and the one that ends it.
+REST_ACTIONS = {'lie': ('lie', 'getup'), 'cloud': ('cloudlie', 'cloudup'), 'meditate': ('sitdown', 'standup')}
+SIT_DROP = 18               # how far the body comes down when sitting cross-legged
+CLOUD_FLOAT = 14            # how high the cloud floats while MOODI naps on it
 LIE_CENTRE = (143, 140)     # lying down turns the figure around this point, so it fits the window
 CHEERFUL = ('joy', 'calm', 'motivated', 'productive')
 
 # One frame is described by these values, in this order.
 POSE_KEYS = ('mood', 'direction', 'bob', 'tilt', 'sx', 'sy', 'jump', 'f1', 'f2', 'h1', 'h2', 'nod',
-             'look', 'eyes', 'mouth', 'yawn', 'zz', 'jitter', 'droop', 'spark', 'gait', 'profile', 'look_y', 'lie')
+             'look', 'eyes', 'mouth', 'yawn', 'zz', 'jitter', 'droop', 'spark', 'gait', 'profile', 'look_y', 'lie',
+             'face', 'sit', 'cloud', 'float')
 EYES_OPEN, EYES_BLINK, EYES_HAPPY, EYES_WINK = 0, 1, 2, 3
 MOUTH_MOOD, MOUTH_GRIN, MOUTH_OH = 0, 1, 2
 
@@ -152,7 +157,8 @@ def mix(first, second, amount):
 def rest_pose(mood, direction=1):
     return dict(mood=mood, direction=direction, bob=0., tilt=0., sx=1., sy=1., jump=0.,
                 f1=(0.,0.), f2=(0.,0.), h1=(0.,0.), h2=(0.,0.), nod=0., look=0, eyes=EYES_OPEN,
-                mouth=MOUTH_MOOD, yawn=0., zz=-1, jitter=0., droop=0., spark=0, gait=0, profile=0, look_y=0., lie=0.)
+                mouth=MOUTH_MOOD, yawn=0., zz=-1, jitter=0., droop=0., spark=0, gait=0, profile=0, look_y=0., lie=0.,
+                face='', sit=0., cloud=0., float=0.)
 
 
 def walk_pose(P, step, run=False):
@@ -326,6 +332,38 @@ def action_pose(P, name, u):
             k = 1 - ease((u-.82)/.18)
             a1, a2 = up(k)
             P.update(h1=a1, h2=a2, bob=0)
+    elif name == 'cloudlie':
+        # A little cloud puffs up under MOODI, which lies down on it and floats up.
+        c = ease(min(1, u/.35))
+        k = ease(min(1, max(0, (u-.25)/.5)))
+        P.update(cloud=c, lie=k, float=CLOUD_FLOAT*ease(max(0, (u-.55)/.45)), bob=0, tilt=0, nod=0, look=0,
+                 look_y=0, jitter=0, droop=0, yawn=.6*math.sin(min(1, max(0, u-.2)*2.5)*math.pi))
+        if u > .6:
+            P['face'] = 'asleep'
+        P['h1'] = (-6*k, -2*k); P['h2'] = (6*k, -2*k)
+    elif name == 'cloudup':
+        # Float down, sit up and stand; the cloud puffs away.
+        k = 1 - ease(min(1, u/.6))
+        P.update(lie=k, float=CLOUD_FLOAT*(1 - ease(min(1, u/.4))), cloud=1 - ease(max(0, (u-.55)/.45)),
+                 bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
+        if u < .25:
+            s = math.sin(u/.25*math.pi)
+            P['eyes'] = EYES_BLINK
+            P['h1'] = (-14*s, -40*s); P['h2'] = (14*s, -40*s); P['yawn'] = s
+    elif name == 'sitdown':
+        # Sit down cross-legged on a small mat, hands on the knees, eyes closing.
+        k = ease(u)
+        P.update(sit=k, bob=0, tilt=0, nod=0, look=0, look_y=0, jitter=0, droop=0, yawn=0)
+        P['h1'] = (-7.8*k, 9*k); P['h2'] = (7.8*k, 9*k)
+        if u > .55:
+            P['face'] = 'meditate'
+    elif name == 'standup':
+        k = 1 - ease(min(1, u/.7))
+        P.update(sit=k, bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
+        P['h1'] = (-7.8*k, 9*k); P['h2'] = (7.8*k, 9*k)
+        if u > .75:
+            r = math.sin((u-.75)/.25*math.pi)
+            P.update(sy=1 - .07*r, sx=1 + .05*r)
     elif name == 'dance':
         beat = u*12                                          # twelve beats
         b = beat % 1
@@ -361,6 +399,96 @@ def action_pose(P, name, u):
     return P
 
 
+# ---- facial expressions (0.24) -------------------------------------------------
+# Each face: eyes, brows, mouth, extras (small drawings around the head), and the
+# hands and head that go with it. Hand offsets use the same units as h1/h2.
+EXPRESSIONS = {
+    'happy':       dict(eyes='open',   brows='',           mouth='grin',   extras=('blush',)),
+    'sad':         dict(eyes='small',  brows='sad',        mouth='frown',  extras=('tear',), nod=5, droop=3),
+    'angry':       dict(eyes='open',   brows='angry',      mouth='teeth',  extras=('vein',),
+                        h1=(1, 5), h2=(-1, 5), shake=1.2),
+    'surprised':   dict(eyes='wide',   brows='raised',     mouth='O',      extras=('pop',),
+                        h1=(-4.3, -27), h2=(4.3, -27), nod=-3),
+    'scared':      dict(eyes='wide',   brows='worried',    mouth='teeth',  extras=('sweat', 'gloom'),
+                        h1=(1, -45), h2=(-1, -45), shake=1.4),
+    'excited':     dict(eyes='big',    brows='raised',     mouth='laugh',  extras=('sparkles', 'blush'),
+                        h1=(-15, -41), h2=(15, -41), bounce=5),
+    'tired':       dict(eyes='tired',  brows='sad',        mouth='oh',     extras=('sweat',), nod=6, droop=5),
+    'confused':    dict(eyes='open',   brows='one_up',     mouth='wavy',   extras=('question',),
+                        h2=(3.5, -72), tilt=-7),
+    'thinking':    dict(eyes='up',     brows='one_up',     mouth='smirk',  extras=('dots',),
+                        h2=(-11, -37), tilt=-4, nod=-3),
+    'worried':     dict(eyes='small',  brows='worried',    mouth='wavy',   extras=('sweat',),
+                        h1=(10, -17), h2=(-10, -17)),
+    'bored':       dict(eyes='half',   brows='flat',       mouth='flat',   extras=(),
+                        h2=(2.6, -49), tilt=8, droop=3),
+    'relaxed':     dict(eyes='closed', brows='',           mouth='smile',  extras=('blush',), sway=2),
+    'proud':       dict(eyes='happy',  brows='raised',     mouth='smirk',  extras=('sparkles',),
+                        h1=(3.5, -1), h2=(-3.5, -1), nod=-7),
+    'shy':         dict(eyes='down',   brows='worried',    mouth='small',  extras=('blush',),
+                        h1=(9.6, 5), h2=(-9.6, 5), tilt=5, nod=4),
+    'embarrassed': dict(eyes='squint', brows='worried',    mouth='wavy',   extras=('big_blush', 'sweat'),
+                        h1=(-2.6, -51), h2=(2.6, -51)),
+    'disgusted':   dict(eyes='half',   brows='angry',      mouth='yuck',   extras=(),
+                        h1=(-1.7, -37), h2=(1.7, -37), tilt=-6),
+    'amazed':      dict(eyes='star',   brows='raised',     mouth='O',      extras=('sparkles',), nod=-4),
+    'in_love':     dict(eyes='heart',  brows='',           mouth='grin',   extras=('blush', 'hearts'), sway=3),
+    'laughing':    dict(eyes='happy',  brows='',           mouth='laugh',  extras=('blush', 'joy_tears', 'ha'),
+                        h1=(8.7, -5), h2=(-8.7, -5), shake=2.5, nod=-4),
+    'crying':      dict(eyes='squint', brows='sad',        mouth='cry',    extras=('tears',),
+                        h1=(4.3, -59), h2=(-4.3, -59), shake=.8),
+    'determined':  dict(eyes='open',   brows='determined', mouth='set',    extras=('fire',),
+                        h1=(1, 5), h2=(3.5, -57)),
+    'hopeful':     dict(eyes='up',     brows='worried',    mouth='small',  extras=('sparkles',),
+                        h1=(10.4, -37), h2=(-10.4, -37), nod=-3),
+    'sleepy':      dict(eyes='closed', brows='',           mouth='yawn',   extras=('zz',),
+                        h2=(-3.5, -61), droop=5, sway=3),
+    'cheeky':      dict(eyes='wink',   brows='raised',     mouth='tongue', extras=('blush',), tilt=-5),
+    'jealous':     dict(eyes='side',   brows='angry',      mouth='pout',   extras=('gloom',),
+                        h1=(18, -11), h2=(-18, -11), tilt=4),
+    # used while resting
+    'asleep':      dict(eyes='closed', brows='',           mouth='small',  extras=()),
+    'meditate':    dict(eyes='closed', brows='',           mouth='small',  extras=('blush',)),
+}
+FACES = tuple(name for name in EXPRESSIONS if name not in ('asleep', 'meditate'))
+FACE_NAMES = {name: name.replace('_', ' ').capitalize() for name in FACES}
+# The face that goes with each feeling of a check-in.
+MOOD_FACE = {'joy': 'happy', 'sadness': 'sad', 'anxiety': 'worried', 'anger': 'angry', 'fear': 'scared',
+             'disgust': 'disgusted', 'calm': 'relaxed', 'sleepy': 'sleepy', 'motivated': 'determined',
+             'demotivated': 'tired', 'productive': 'proud', 'unproductive': 'confused'}
+
+
+def expression_pose(P, name, t):
+    """Put the face `name` on pose P, with its hands and a little life; t is seconds shown."""
+    spec = EXPRESSIONS[name]
+    P['face'] = name
+    P['look'] = P['look_y'] = 0
+    P['eyes'] = EYES_OPEN
+    P['mouth'] = MOUTH_MOOD
+    P['yawn'] = 0
+    settle = ease(min(1, t / .35))                         # hands and head move there quickly, not in one jump
+    for key in ('h1', 'h2'):
+        if key in spec:
+            tx, ty = spec[key]
+            P[key] = (P[key][0] + (tx - P[key][0])*settle, P[key][1] + (ty - P[key][1])*settle)
+    P['tilt'] = P['tilt']*.4 + spec.get('tilt', 0)*settle
+    P['nod'] = P['nod']*.4 + spec.get('nod', 0)*settle
+    P['droop'] = spec.get('droop', 0)
+    if spec.get('shake'):
+        P['jitter'] = math.sin(t*38)*spec['shake']
+    if spec.get('bounce'):
+        P['bob'] = -abs(math.sin(t*7))*spec['bounce']
+    if spec.get('sway'):
+        P['tilt'] += math.sin(t*2.2)*spec['sway']
+    if name == 'laughing':
+        P['tilt'] += math.sin(t*16)*3
+    if 'sparkles' in spec['extras'] or 'hearts' in spec['extras']:
+        P['spark'] = 1 + int(t*3) % 3
+    if 'zz' in spec['extras'] or 'dots' in spec['extras']:
+        P['zz'] = int(t*2.5) % 4
+    return P
+
+
 def freeze(P):
     """Round a pose so equal-looking frames compare equal (and can be cached)."""
     q = lambda v, s=.5: round(v/s)*s
@@ -368,7 +496,8 @@ def freeze(P):
     return (P['mood'], P['direction'], q(P['bob']), q(P['tilt']), q(P['sx'], .01), q(P['sy'], .01),
             q(P['jump'], 1), pair(P['f1']), pair(P['f2']), pair(P['h1']), pair(P['h2']), q(P['nod'], 1),
             q(P['look'], .25), P['eyes'], P['mouth'], q(P['yawn'], .1), P['zz'], q(P['jitter']), q(P['droop'], 1),
-            P['spark'], P['gait'], q(P['profile'], .05), q(P['look_y'], .25), q(P['lie'], .05))
+            P['spark'], P['gait'], q(P['profile'], .05), q(P['look_y'], .25), q(P['lie'], .05),
+            P['face'], q(P['sit'], .05), q(P['cloud'], .05), q(P['float'], 1))
 
 
 # ---- drawing -------------------------------------------------------------------
@@ -397,11 +526,13 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
         """A measurement part-way between its front-view and side-view value."""
         return front + (side_value - front)*turn
 
+    sit = float(P['sit'])
+    drop = SIT_DROP*sit                                      # sitting brings the whole body down
     def body(x, y):
         x = px + (x-px)*sx; y = py + (y-py)*sy                 # squash
         dx, dy = x-px, y-py
         x, y = px + dx*ca - dy*sa, py + dx*sa + dy*ca          # lean / sway
-        return x + jitter, y + bob - jump
+        return x + jitter, y + bob - jump + drop
     def head(x, y):
         dx, dy = x-NECK[0], y-NECK[1]
         return body(NECK[0] + dx*cn - dy*sn, NECK[1] + dx*sn + dy*cn + droop)
@@ -412,12 +543,15 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
     lie = float(P['lie'])
     la = math.radians(90*lie)
     lc, ls = math.cos(la), math.sin(la)
-    def final(points, upright=False):
+    lift = float(P['float'])
+    def final(points, upright=False, grounded=False):
         out = []
         for x, y in points:
             if lie and not upright:                                # lying down: the whole figure turns over
                 dx, dy = x - LIE_CENTRE[0], y - LIE_CENTRE[1]
                 x, y = LIE_CENTRE[0] + dx*lc + dy*ls, LIE_CENTRE[1] - dx*ls + dy*lc
+            if not grounded:
+                y -= lift                                          # floating on the cloud
             x, y = px + (x-px)*zoom, py + 2 + (y-py-2)*zoom
             out.append((240-x, y) if direction < 0 else (x, y))
         return out
@@ -445,9 +579,25 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
         ops.append(('poly', ellipse_points(120.5, 213, 56, 7), '#e1d6ee', None, None, 0))
     elif shadow:
         # Ground shadow: stays on the ground and shrinks while the body is up.
-        k = max(.5, 1 - (jump - min(bob, 0)*.5)/80)
-        pts = ellipse_points(120 + jitter*.5 + 4*lie, GROUND + 3, 37*k*(.5 + .5*sx) + 52*lie, 6.5*(.55 + .45*k))
-        ops.append(('poly', final(pts, upright=True), SHADOW, 'shadow', None, 0))
+        k = max(.5, 1 - (jump + lift*1.5 - min(bob, 0)*.5)/80)
+        pts = ellipse_points(120 + jitter*.5 + 4*lie + 16*P['cloud'], GROUND + 3,
+                             37*k*(.5 + .5*sx) + 52*lie + 30*sit, 6.5*(.55 + .45*k))
+        ops.append(('poly', final(pts, upright=True, grounded=True), SHADOW, 'shadow', None, 0))
+    if sit > .02:                                            # a small round mat to sit on
+        pts = ellipse_points(120, GROUND + 1, 70*min(1, sit*1.6), 9*min(1, sit*1.6))
+        ops.append(('poly', final(pts, upright=True), '#9fd0ea', None, INK, 2*zoom))
+        pts = ellipse_points(120, GROUND - 1, 54*min(1, sit*1.6), 5*min(1, sit*1.6))
+        ops.append(('poly', final(pts, upright=True), '#c3e3f3', None, None, 0))
+    cloud = float(P['cloud'])
+    CLOUD = [(-82, 8, 21), (-58, -10, 30), (-22, -22, 36), (20, -21, 35), (56, -8, 29), (80, 8, 20)]
+    def puffs(parts, fill, grow=0., dy=0.):
+        for cx, cy, r in parts:
+            pts = ellipse_points(132 + cx*cloud, 198 + (cy + dy)*cloud, (r + grow)*cloud, (r*.82 + grow)*cloud)
+            ops.append(('poly', final(pts, upright=True), fill, None, None, 0))
+    if cloud > .02:                                          # the cloud, behind MOODI
+        puffs(CLOUD, INK, 2.2)
+        puffs(CLOUD, '#ffffff')
+        puffs([(-36, 6, 30), (8, 4, 34), (48, 8, 26)], '#e8eef8', dy=4)
 
     # Arms: a bendy curve from the shoulder to the hand.
     def arm(side, offset):
@@ -484,19 +634,34 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
     def foot_x(side, step_x):
         # From the side the legs are one behind the other and stride front to back.
         return 120 + tw(12, 2)*side + step_x*tw(1, 1.8)
-    for (step_x, lift), side in ((P['f1'], -1), (P['f2'], 1)):
-        hip = body(120 + tw(9, 3)*side, 183)
-        fx, fy = ground(foot_x(side, step_x), 203.5 - lift)
-        knee = ((hip[0] + fx)/2 + lift*.45, (hip[1] + fy)/2)
-        line([hip, knee, (fx, fy)], shade, 10, mapper=plain, smooth=True, edge=INK)
-    for (step_x, lift), side in ((P['f1'], -1), (P['f2'], 1)):
-        fx, fy = ground(foot_x(side, step_x), 204 - lift)
-        oval(fx + tw(lean*.6 + side*1.5, 5*sx), fy, tw(11.5, 13)*(.4 + .6*sx), 6.6, hair,
-             mapper=plain, outline=INK, rot=-lift*1.6 if lean else 0)
+    def crossed_shins():
+        # Cross-legged: the shins cross in front of the body, feet tucked in.
+        for side, low in ((1, 0), (-1, 5)):                 # the far shin a little higher, the near one lower
+            knee = (120 + 46*side, GROUND - 7)
+            ankle = (120 - 22*side, GROUND - 9 + low)
+            line([knee, ((knee[0] + ankle[0])/2, GROUND - 3 + low), ankle], shade, 10.5, mapper=plain, smooth=True, edge=INK)
+            oval(ankle[0] - 7*side, ankle[1] - 1, 9, 6, hair, mapper=plain, outline=INK, rot=-25*side)
+    if sit >= .5:
+        for side in (-1, 1):                                  # thighs, out to the knees
+            hip = body(120 + 12*side, 186)
+            knee = (120 + 46*side, GROUND - 7)
+            line([hip, ((hip[0] + knee[0])/2, hip[1] + 3), knee], shade, 12, mapper=plain, smooth=True, edge=INK)
+    else:
+        for (step_x, lift_), side in ((P['f1'], -1), (P['f2'], 1)):
+            hip = body(120 + tw(9, 3)*side, 183)
+            fx, fy = ground(foot_x(side, step_x), 203.5 - lift_)
+            knee = ((hip[0] + fx)/2 + lift_*.45 + 14*sit*side, (hip[1] + fy)/2)
+            line([hip, knee, (fx, fy)], shade, 10, mapper=plain, smooth=True, edge=INK)
+        for (step_x, lift_), side in ((P['f1'], -1), (P['f2'], 1)):
+            fx, fy = ground(foot_x(side, step_x), 204 - lift_)
+            oval(fx + tw(lean*.6 + side*1.5, 5*sx), fy, tw(11.5, 13)*(.4 + .6*sx), 6.6, hair,
+                 mapper=plain, outline=INK, rot=-lift_*1.6 if lean else 0)
 
     # Body, with a lighter tummy.
     blob(120, 165, tw(25, 22), 24, body)
     oval(tw(120, 127), 171, tw(13, 10), 12.5, light)
+    if sit >= .5:
+        crossed_shins()
     # Hair behind the head, then the head (with a small nose when seen from the side).
     oval(tw(119.6, 113.6), 103, 51, 42, hair, head, outline=INK)
     if turn:                                                 # the nose comes out from behind the cheek as the head turns
@@ -607,100 +772,287 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
         oval(cx + (lx*1.4 + dx)*k, cy + dy + ly*1.3, 4*k, 5.6, ink, head)
         oval(cx + (lx*1.4 + dx - 1.2)*k, cy + dy + ly*1.3 - 2, 1.4*k, 1.4, 'white', head)
 
-    if mood == 'sleepy' and eyes not in (EYES_HAPPY, EYES_WINK):
-        for index, cx, cy, eye_k[0] in centres:
-            arc(cx, cy - 1, 9, 5)
-    else:
-        for index, cx, cy, eye_k[0] in centres:
-            if eyes == EYES_BLINK:
-                arc(cx, cy + 1, 8, 4)
-            elif eyes == EYES_HAPPY or (eyes == EYES_WINK and index == 1):
-                arc(cx, cy + 3, 8.5, -9, 3.4)
-            elif mood in ('anxiety', 'fear'):
-                wide(cx, cy)
-            elif mood == 'unproductive':                      # eyes wandering in different directions
-                wide(cx, cy, *((-3, -4) if index == 0 else (3, 3)))
-            elif mood == 'sadness':
-                shiny(cx, cy + 1, 5.6, 7.6)
-            else:
-                shiny(cx, cy)
-                if mood in ('disgust', 'demotivated'):        # heavy eyelids
-                    w = 9.5*eye_k[0]
-                    poly([(cx+lx-w, cy-12), (cx+lx+w, cy-12), (cx+lx+w, cy-2.5), (cx+lx-w, cy-2.5)], color, head)
-                    line([(cx+lx-w+.5, cy-2.5), (cx+lx+w-.5, cy-2.5)], ink, 2.4, head)
-    open_eyes = eyes in (EYES_OPEN, EYES_BLINK)
-    if mood == 'sadness':                                     # round glasses
-        frame = '#4d5270'
-        for index, cx, cy, k in centres:
-            pts = ellipse_points(cx, cy + 1, 15.5*k, 15)
-            ops.append(('line', final([head(*p) for p in pts + pts[:2]]), frame, 2.6*zoom))
-        if len(centres) == 2:                                 # the bridge between the two lenses
-            line([(centres[0][1] + 15.5*centres[0][3], 111), (centres[1][1] - 15.5, 111)], frame, 2.4, head)
-        if turn > .3:                                         # the arm of the glasses comes into view
-            line([(centres[-1][1] - 15.5, 111), (tw(120, 106), 107)], frame, 2.4, head)
-        if open_eyes:
-            fline([(88, 93), (106, 89)], frame, 2.6)
-            fline([(134, 89), (152, 93)], frame, 2.6)
-    elif mood == 'anger':
-        fline([(87, 97), (111, 105)], '#733541', 4.6)
-        fline([(129, 105), (153, 97)], '#733541', 4.6)
-    elif mood in ('anxiety', 'fear') and open_eyes:
-        brow = mix(hair, INK, .35)
-        fline([(89, 95), (107, 92)], brow, 2.8)
-        fline([(133, 92), (151, 95)], brow, 2.8)
-        if mood == 'anxiety':                                 # a little sweat drop
-            fpoly([(163, 84), (167.5, 93), (163, 97), (158.5, 93)], '#bfe3f5', outline=ink, width=1.4)
-    elif mood == 'disgust' and open_eyes:
-        brow = mix(hair, INK, .35)
-        fline([(90, 100), (110, 98)], brow, 2.8)
-        fline([(131, 92), (151, 97)], brow, 2.8)
-    elif mood == 'motivated' and open_eyes:                   # set, determined brows
-        brow = mix(hair, INK, .4)
-        fline([(88, 96), (110, 100)], brow, 3.4)
-        fline([(130, 100), (152, 96)], brow, 3.4)
-    elif mood == 'demotivated' and open_eyes:
-        brow = mix(hair, INK, .3)
-        fline([(87, 102), (108, 96)], brow, 2.8)
-        fline([(132, 96), (153, 102)], brow, 2.8)
-    elif mood == 'productive' and open_eyes:
-        brow = mix(hair, INK, .3)
-        fline([(91, 97), (109, 96)], brow, 2.6)
-        fline([(131, 96), (149, 97)], brow, 2.6)
-    elif mood == 'unproductive' and open_eyes:
-        brow = mix(hair, INK, .3)
-        fline([(89, 93), (107, 96)], brow, 2.8)
-        fline([(133, 90), (151, 92)], brow, 2.8)
-    if mood in ('joy', 'calm', 'sleepy', 'motivated', 'productive') or eyes in (EYES_HAPPY, EYES_WINK):
-        foval(86, 124, 7.5, 4, blush)
-        foval(154, 124, 7.5, 4, blush)
-
     def grin():
         pts = [(109.5, 126.5)] + quad_points([(109.5, 127), (120, 145), (130.5, 127)], 10) + [(130.5, 126.5)]
         fpoly(pts, '#7a3b4f', outline=ink, width=2)
         foval(120, 134.5, 4.6, 2.4, '#f08a9a')
-    if P['yawn'] > .05 or (mood == 'sleepy' and mouth == MOUTH_MOOD and eyes not in (EYES_HAPPY, EYES_WINK)):
-        g = 1 + P['yawn']*1.3
-        foval(120, 131, 4.6*g, 5.2*g, '#6b4f66', outline=ink, width=1.6)
-    elif mouth == MOUTH_GRIN or (mood in ('joy', 'motivated') and mouth == MOUTH_MOOD):
-        grin()
-    elif mouth == MOUTH_OH:
-        foval(120, 131, 4.5, 5.5, '#7d5261', outline=ink, width=1.6)
-    elif eyes in (EYES_HAPPY, EYES_WINK):
-        farc(120, 127.5, 8.5, 7, 2.8)
-    elif mood == 'sadness':
-        farc(120, 133.5, 8, -6.5, 2.8)
-    elif mood == 'anger':
-        farc(120, 134.5, 10, -7, 3, '#733541')
-    elif mood in ('anxiety', 'unproductive'):
-        fline([(110, 131), (115, 128), (120, 132), (125, 128), (130, 131)], ink, 2.6)
-    elif mood == 'demotivated':
-        fline([(111, 132), (129, 133)], ink, 2.8)
-    elif mood == 'fear':
-        foval(120, 131, 4.5, 5.5, '#7d5261', outline=ink, width=1.6)
-    elif mood == 'disgust':
-        fline([(111, 133), (129, 128)], '#3e6651', 3)
+    def draw_expression(name):
+        """One of the EXPRESSIONS: eyes, brows, mouth and the little extras around the head."""
+        spec = EXPRESSIONS[name]
+        kind, brows, mouth_kind, extras = spec['eyes'], spec['brows'], spec['mouth'], spec['extras']
+        if eyes == EYES_BLINK and kind in ('open', 'big', 'small', 'wide', 'up', 'down', 'side', 'tired', 'half'):
+            kind = 'blink'
+        brow_ink = mix(hair, INK, .4)
+        red = '#e0475f'
+        for index, cx, cy, eye_k[0] in centres:
+            k = eye_k[0]
+            if kind == 'open':
+                shiny(cx, cy)
+            elif kind == 'big':
+                shiny(cx, cy - 1, 9, 12)
+            elif kind == 'small':
+                shiny(cx, cy + 2, 5.4, 7.4)
+            elif kind == 'wide':
+                wide(cx, cy)
+            elif kind == 'up':                                # looking up and away, a little dreamy
+                shiny(cx + 1.5*k, cy - 3, 7.5, 10)
+            elif kind == 'down':                              # looking down and to the side
+                shiny(cx + 2.5*k, cy + 3, 6.5, 8.5)
+            elif kind == 'side':                              # a sideways look
+                shiny(cx + 4*k, cy + 1, 6.5, 8.5)
+                w = 9*k
+                poly([(cx-w, cy-12), (cx+w, cy-12), (cx+w, cy-3), (cx-w, cy-3)], color, head)
+                line([(cx-w+.5, cy-3), (cx+w-.5, cy-3.5)], ink, 2.6, head)
+            elif kind in ('tired', 'half'):                   # heavy eyelids
+                shiny(cx, cy + (2 if kind == 'tired' else 1), 7, 9)
+                w = 9.5*k
+                lid = cy + (1.5 if kind == 'tired' else -1.5)
+                poly([(cx-w, cy-13), (cx+w, cy-13), (cx+w, lid), (cx-w, lid)], color, head)
+                line([(cx-w+.5, lid), (cx+w-.5, lid)], ink, 2.6, head)
+            elif kind == 'happy' or (kind == 'wink' and index == 1):
+                arc(cx, cy + 3, 8.5, -9, 3.4)
+            elif kind == 'wink':
+                shiny(cx, cy)
+            elif kind == 'closed':                            # calm, closed eyes
+                arc(cx, cy + 1, 8.5, 5, 3)
+                for dx in (-6, 0, 6):                         # lashes
+                    line([(cx + dx*k*.9, cy + 4.6 - abs(dx)*.25), (cx + dx*k*1.1, cy + 8 - abs(dx)*.2)], ink, 1.6, head)
+            elif kind == 'blink':
+                arc(cx, cy + 1, 8, 4)
+            elif kind == 'squint':                            # squeezed shut: > <
+                d = 1 if index == 0 else -1
+                line([(cx - 7*d*k, cy - 6), (cx + 6*d*k, cy), (cx - 7*d*k, cy + 6)], ink, 3.2, head)
+            elif kind == 'heart':
+                hx, hy, r = cx, cy, 8.5*k
+                heart = [(hx + r*16*math.sin(a)**3/16, hy - r*(13*math.cos(a) - 5*math.cos(2*a) - 2*math.cos(3*a)
+                          - math.cos(4*a))/16) for a in [i*2*math.pi/36 for i in range(36)]]
+                poly(heart, red, head, outline=ink, width=1.6)
+                oval(hx - 3*k, hy - 3, 1.8*k, 1.8, '#ffd3dc', head)
+            elif kind == 'star':
+                r = 10*k
+                star = [(cx + (r if j % 2 == 0 else r*.45)*math.cos(-math.pi/2 + j*math.pi/5),
+                         cy + (r if j % 2 == 0 else r*.45)*math.sin(-math.pi/2 + j*math.pi/5)) for j in range(10)]
+                poly(star, '#ffd65c', head, outline=ink, width=1.8)
+        # brows
+        if brows == 'angry':
+            fline([(87, 95), (111, 104)], brow_ink, 4.2)
+            fline([(129, 104), (153, 95)], brow_ink, 4.2)
+        elif brows == 'determined':
+            fline([(88, 96), (110, 101)], brow_ink, 4)
+            fline([(130, 101), (152, 96)], brow_ink, 4)
+        elif brows == 'sad':
+            fline([(88, 99), (108, 94)], brow_ink, 3)
+            fline([(132, 94), (152, 99)], brow_ink, 3)
+        elif brows == 'worried':
+            fline([(89, 96), (99, 92), (109, 89)], brow_ink, 2.8, smooth=True)
+            fline([(131, 89), (141, 92), (151, 96)], brow_ink, 2.8, smooth=True)
+        elif brows == 'raised':
+            fline([(89, 92), (99, 86), (110, 89)], brow_ink, 2.8, smooth=True)
+            fline([(130, 89), (141, 86), (151, 92)], brow_ink, 2.8, smooth=True)
+        elif brows == 'one_up':
+            fline([(89, 98), (109, 97)], brow_ink, 2.8)
+            fline([(130, 90), (141, 84), (152, 89)], brow_ink, 2.8, smooth=True)
+        elif brows == 'flat':
+            fline([(89, 97), (109, 97)], brow_ink, 2.8)
+            fline([(131, 97), (151, 97)], brow_ink, 2.8)
+        # cheeks
+        if 'big_blush' in extras:
+            for cx in (86, 154):
+                foval(cx, 124, 10, 5.5, mix(blush, '#ff4f6d', .35))
+                for dx in (-5, 0, 5):
+                    fline([(cx + dx - 1.5, 127), (cx + dx + 1.5, 121)], '#c23a55', 1.5)
+        elif 'blush' in extras:
+            foval(86, 124, 7.5, 4, blush)
+            foval(154, 124, 7.5, 4, blush)
+        # mouth
+        if mouth_kind == 'grin':
+            grin()
+        elif mouth_kind == 'smile':
+            farc(120, 127.5, 8.5, 7, 2.8)
+        elif mouth_kind == 'small':
+            farc(120, 128.5, 5.5, 4, 2.6)
+        elif mouth_kind == 'frown':
+            farc(120, 134, 8, -6.5, 2.8)
+        elif mouth_kind == 'oh':
+            foval(120, 132, 4, 4.6, '#7d5261', outline=ink, width=1.6)
+        elif mouth_kind == 'O':
+            foval(120, 133, 6.5, 8, '#7a3b4f', outline=ink, width=2)
+            foval(120, 137, 3.6, 2.4, '#f08a9a')
+        elif mouth_kind == 'wavy':
+            fline([(110, 131), (115, 128), (120, 132), (125, 128), (130, 131)], ink, 2.6)
+        elif mouth_kind == 'flat':
+            fline([(112, 131), (128, 131)], ink, 2.8)
+        elif mouth_kind == 'set':                             # pressed lips, a little down at the ends
+            fline([(110, 132), (114, 130), (126, 130), (130, 132)], ink, 3)
+        elif mouth_kind == 'smirk':
+            fline([(111, 130), (122, 131), (130, 125)], ink, 2.8, smooth=True)
+        elif mouth_kind == 'teeth':                           # clenched teeth
+            fpoly([(108, 127), (132, 127), (130, 136), (110, 136)], 'white', outline=ink, width=2)
+            fline([(109, 131.5), (131, 131.5)], ink, 1.4)
+            for x in (114, 120, 126):
+                fline([(x, 127.5), (x, 135.5)], ink, 1.2)
+        elif mouth_kind == 'laugh':                           # wide open, tongue showing
+            pts = [(106, 125)] + quad_points([(106, 125.5), (120, 152), (134, 125.5)], 12) + [(134, 125)]
+            fpoly(pts, '#7a3b4f', outline=ink, width=2)
+            foval(120, 139, 7, 4.2, '#f08a9a')
+            fline([(108, 126.5), (132, 126.5)], 'white', 2.4)
+        elif mouth_kind == 'cry':                             # a wobbly, open cry
+            foval(120, 134, 8, 6.5, '#7a3b4f', outline=ink, width=2)
+            fline([(113, 130), (120, 132.5), (127, 130)], '#f08a9a', 2)
+        elif mouth_kind == 'tongue':
+            farc(120, 127.5, 8.5, 6, 2.8)
+            fpoly(quad_points([(115, 131), (119, 142), (125, 131)], 8), '#f08a9a', outline=ink, width=1.6)
+            fline([(120, 132), (120, 137)], '#d46a7e', 1.2)
+        elif mouth_kind == 'pout':
+            foval(122, 131, 4, 3.2, '#c86a7c', outline=ink, width=1.6)
+            fline([(127, 128), (130, 126)], ink, 1.8)
+        elif mouth_kind == 'yuck':                            # wavy, pulled down, tongue out
+            fline([(109, 129), (114, 132), (120, 129), (126, 132), (131, 129)], '#3e6651', 3)
+            fpoly(quad_points([(116, 131), (119, 139), (123, 131)], 6), '#9ccf8a', outline=ink, width=1.4)
+        elif mouth_kind == 'yawn':
+            foval(120, 132, 6, 7.5, '#6b4f66', outline=ink, width=1.6)
+        # little drawings around the head (they stay upright and only show from the front)
+        if turn > .55:
+            return
+        def mark(points, colour, width=2.4):
+            line(points, colour, width, head)
+        if 'tear' in extras and len(centres) == 2:
+            fpoly([(98, 122), (101.5, 130), (98, 133), (94.5, 130)], '#a9dcf4', outline=ink, width=1.4)
+        if 'tears' in extras:                                 # streams down both cheeks
+            for cx in (97, 143):
+                fpoly([(cx-3, 118), (cx+3, 118), (cx+4.5, 140), (cx, 146), (cx-4.5, 140)], '#a9dcf4', outline=ink, width=1.4)
+        if 'joy_tears' in extras:
+            for cx, d in ((84, -1), (156, 1)):
+                fpoly([(cx, 108), (cx + 5*d, 104), (cx + 9*d, 110), (cx + 4*d, 113)], '#a9dcf4', outline=ink, width=1.3)
+        if 'sweat' in extras:
+            fpoly([(162, 80), (167.5, 91), (162, 95.5), (156.5, 91)], '#bfe3f5', outline=ink, width=1.4)
+        if 'vein' in extras:                                  # the little cross mark of annoyance
+            for pts in ([(148, 68), (153, 73), (148, 78)], [(162, 68), (157, 73), (162, 78)]):
+                mark(pts, '#d4404e', 2.8)
+        if 'gloom' in extras:                                 # dark lines over the forehead
+            for x in (96, 106, 116, 126, 136, 146):
+                fline([(x, 72 + (x % 20)/4), (x, 86)], mix(hair, '#5a4b8a', .5), 2)
+        if 'pop' in extras:                                   # surprise lines
+            for a in (-60, -90, -120):
+                r1, r2 = 56, 68
+                ax, ay = math.cos(math.radians(a)), math.sin(math.radians(a))
+                mark([(120 + r1*ax, 92 + r1*ay), (120 + r2*ax, 92 + r2*ay)], INK, 2.6)
+        if 'question' in extras:
+            qx, qy = 178, 46
+            mark(quad_points([(qx - 6, qy), (qx, qy - 9), (qx + 6, qy)], 8) + [(qx + 5, qy + 4), (qx, qy + 7), (qx, qy + 12)], '#6c4fa0', 3.2)
+            oval(qx, qy + 18, 2.2, 2.2, '#6c4fa0', head)
+        if 'dots' in extras:                                  # thought bubbles
+            n = (P['zz'] % 4) + 1
+            for i, (x, y, r) in enumerate([(160, 80, 3), (170, 66, 4.5), (184, 48, 7)]):
+                if i < n:
+                    oval(x, y, r, r, '#f4effa', head, outline=INK, width=1.5)
+        if 'zz' in extras:
+            for k, (x, y, sz) in enumerate([(164, 74, 7), (176, 56, 9), (190, 36, 11)]):
+                if k <= P['zz'] % 4 and P['zz'] % 4 < 3:
+                    mark([(x, y), (x+sz, y), (x, y+sz), (x+sz, y+sz)], '#7c74b8', 2.5)
+        if 'ha' in extras:                                    # laughing lines beside the head
+            for d in (-1, 1):
+                for dy in (-6, 6):
+                    mark([(120 + d*58, 100 + dy), (120 + d*66, 97 + dy*1.4)], INK, 2.4)
+        if 'fire' in extras:                                  # a small flame of resolve
+            fx_, fy_ = 170, 62
+            flame = [(fx_, fy_ - 16), (fx_ + 8, fy_ - 2), (fx_ + 5, fy_ + 6), (fx_ - 5, fy_ + 6), (fx_ - 8, fy_ - 2)]
+            poly(flame, '#ff8a3d', head, outline=INK, width=1.5)
+            poly([(fx_, fy_ - 6), (fx_ + 4, fy_ + 2), (fx_ - 4, fy_ + 2)], '#ffd65c', head)
+
+    if P['face']:
+        draw_expression(P['face'])
     else:
-        farc(120, 127.5, 8.5, 7, 2.8)
+        if mood == 'sleepy' and eyes not in (EYES_HAPPY, EYES_WINK):
+            for index, cx, cy, eye_k[0] in centres:
+                arc(cx, cy - 1, 9, 5)
+        else:
+            for index, cx, cy, eye_k[0] in centres:
+                if eyes == EYES_BLINK:
+                    arc(cx, cy + 1, 8, 4)
+                elif eyes == EYES_HAPPY or (eyes == EYES_WINK and index == 1):
+                    arc(cx, cy + 3, 8.5, -9, 3.4)
+                elif mood in ('anxiety', 'fear'):
+                    wide(cx, cy)
+                elif mood == 'unproductive':                      # eyes wandering in different directions
+                    wide(cx, cy, *((-3, -4) if index == 0 else (3, 3)))
+                elif mood == 'sadness':
+                    shiny(cx, cy + 1, 5.6, 7.6)
+                else:
+                    shiny(cx, cy)
+                    if mood in ('disgust', 'demotivated'):        # heavy eyelids
+                        w = 9.5*eye_k[0]
+                        poly([(cx+lx-w, cy-12), (cx+lx+w, cy-12), (cx+lx+w, cy-2.5), (cx+lx-w, cy-2.5)], color, head)
+                        line([(cx+lx-w+.5, cy-2.5), (cx+lx+w-.5, cy-2.5)], ink, 2.4, head)
+        open_eyes = eyes in (EYES_OPEN, EYES_BLINK)
+        if mood == 'sadness':                                     # round glasses
+            frame = '#4d5270'
+            for index, cx, cy, k in centres:
+                pts = ellipse_points(cx, cy + 1, 15.5*k, 15)
+                ops.append(('line', final([head(*p) for p in pts + pts[:2]]), frame, 2.6*zoom))
+            if len(centres) == 2:                                 # the bridge between the two lenses
+                line([(centres[0][1] + 15.5*centres[0][3], 111), (centres[1][1] - 15.5, 111)], frame, 2.4, head)
+            if turn > .3:                                         # the arm of the glasses comes into view
+                line([(centres[-1][1] - 15.5, 111), (tw(120, 106), 107)], frame, 2.4, head)
+            if open_eyes:
+                fline([(88, 93), (106, 89)], frame, 2.6)
+                fline([(134, 89), (152, 93)], frame, 2.6)
+        elif mood == 'anger':
+            fline([(87, 97), (111, 105)], '#733541', 4.6)
+            fline([(129, 105), (153, 97)], '#733541', 4.6)
+        elif mood in ('anxiety', 'fear') and open_eyes:
+            brow = mix(hair, INK, .35)
+            fline([(89, 95), (107, 92)], brow, 2.8)
+            fline([(133, 92), (151, 95)], brow, 2.8)
+            if mood == 'anxiety':                                 # a little sweat drop
+                fpoly([(163, 84), (167.5, 93), (163, 97), (158.5, 93)], '#bfe3f5', outline=ink, width=1.4)
+        elif mood == 'disgust' and open_eyes:
+            brow = mix(hair, INK, .35)
+            fline([(90, 100), (110, 98)], brow, 2.8)
+            fline([(131, 92), (151, 97)], brow, 2.8)
+        elif mood == 'motivated' and open_eyes:                   # set, determined brows
+            brow = mix(hair, INK, .4)
+            fline([(88, 96), (110, 100)], brow, 3.4)
+            fline([(130, 100), (152, 96)], brow, 3.4)
+        elif mood == 'demotivated' and open_eyes:
+            brow = mix(hair, INK, .3)
+            fline([(87, 102), (108, 96)], brow, 2.8)
+            fline([(132, 96), (153, 102)], brow, 2.8)
+        elif mood == 'productive' and open_eyes:
+            brow = mix(hair, INK, .3)
+            fline([(91, 97), (109, 96)], brow, 2.6)
+            fline([(131, 96), (149, 97)], brow, 2.6)
+        elif mood == 'unproductive' and open_eyes:
+            brow = mix(hair, INK, .3)
+            fline([(89, 93), (107, 96)], brow, 2.8)
+            fline([(133, 90), (151, 92)], brow, 2.8)
+        if mood in ('joy', 'calm', 'sleepy', 'motivated', 'productive') or eyes in (EYES_HAPPY, EYES_WINK):
+            foval(86, 124, 7.5, 4, blush)
+            foval(154, 124, 7.5, 4, blush)
+
+        if P['yawn'] > .05 or (mood == 'sleepy' and mouth == MOUTH_MOOD and eyes not in (EYES_HAPPY, EYES_WINK)):
+            g = 1 + P['yawn']*1.3
+            foval(120, 131, 4.6*g, 5.2*g, '#6b4f66', outline=ink, width=1.6)
+        elif mouth == MOUTH_GRIN or (mood in ('joy', 'motivated') and mouth == MOUTH_MOOD):
+            grin()
+        elif mouth == MOUTH_OH:
+            foval(120, 131, 4.5, 5.5, '#7d5261', outline=ink, width=1.6)
+        elif eyes in (EYES_HAPPY, EYES_WINK):
+            farc(120, 127.5, 8.5, 7, 2.8)
+        elif mood == 'sadness':
+            farc(120, 133.5, 8, -6.5, 2.8)
+        elif mood == 'anger':
+            farc(120, 134.5, 10, -7, 3, '#733541')
+        elif mood in ('anxiety', 'unproductive'):
+            fline([(110, 131), (115, 128), (120, 132), (125, 128), (130, 131)], ink, 2.6)
+        elif mood == 'demotivated':
+            fline([(111, 132), (129, 133)], ink, 2.8)
+        elif mood == 'fear':
+            foval(120, 131, 4.5, 5.5, '#7d5261', outline=ink, width=1.6)
+        elif mood == 'disgust':
+            fline([(111, 133), (129, 128)], '#3e6651', 3)
+        else:
+            farc(120, 127.5, 8.5, 7, 2.8)
 
     if P['zz'] >= 0 and lie > .5:                             # asleep on the ground: z's rise from the head
         for k, (x, y, s) in enumerate([(92,104,7),(80,84,9),(66,60,11)]):
@@ -717,10 +1069,21 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
         if in_front:
             draw()
 
+    if cloud > .02:                                           # the front of the cloud, so MOODI sinks in a little
+        front = [(-70, 12, 20), (-38, 14, 24), (-2, 15, 25), (34, 14, 24), (66, 12, 20)]
+        puffs(front, INK, 2.2)
+        puffs(front, '#ffffff')
+        puffs([(-40, 19, 17), (0, 20, 19), (38, 19, 16)], '#e8eef8')
     if P['spark']:                                            # little stars while dancing
         spots = [(50, 78, 7), (192, 96, 6), (182, 46, 8), (58, 150, 5), (66, 40, 6), (196, 150, 5)]
         for index, (x, y, r) in enumerate(spots):
             if (index + P['spark']) % 3 == 0:
+                if P['face'] == 'in_love':                   # little hearts instead of stars
+                    r *= .9
+                    shape = [(x + r*16*math.sin(a)**3/16, y - jump*.4 - r*(13*math.cos(a) - 5*math.cos(2*a)
+                              - 2*math.cos(3*a) - math.cos(4*a))/16) for a in [i*2*math.pi/28 for i in range(28)]]
+                    poly(shape, '#ff6f8e', plain, outline=INK, width=1.3)
+                    continue
                 star = []
                 for k in range(8):
                     radius = r if k % 2 == 0 else r*.36
@@ -753,7 +1116,9 @@ class Character(tk.Canvas):
         self.started = time.monotonic()
         self.action = None          # (name, started, duration_s)
         self._action_timer = None
-        self.resting = False        # lying down asleep between actions
+        self.resting = False        # resting between actions (see rest_kind)
+        self.rest_kind = 'lie'      # 'lie' (on the ground), 'cloud' (on a floating cloud) or 'meditate'
+        self.expression = None      # (face name, shown since, shown until): see EXPRESSIONS
         self.gaze = None            # (x, y) from -1 to 1: where the eyes look, e.g. at the mouse pointer
         self.frame_key = None
         self.mask_rects = None
@@ -817,26 +1182,46 @@ class Character(tk.Canvas):
                 on_done()
         self._action_timer = self.after(int(duration*1000), finished)
 
-    def lie_down(self, on_done=None):
-        """Lie down and stay asleep until wake_up() is called."""
+    def lie_down(self, on_done=None, kind='lie'):
+        """Rest until wake_up() is called: lie on the ground ('lie'), nap on a floating
+        cloud ('cloud') or sit cross-legged and meditate ('meditate')."""
+        self.expression = None
+        self.rest_kind = kind
         def asleep():
             self.resting = True
             if on_done:
                 on_done()
-        self.play('lie', asleep)
+        self.play(REST_ACTIONS[kind][0], asleep)
 
     def lying(self):
-        """Asleep on the ground, or on the way down."""
-        return self.resting or bool(self.action and self.action[0] == 'lie')
+        """Resting, or on the way into a rest."""
+        starts = {start for start, _ in REST_ACTIONS.values()}
+        return self.resting or bool(self.action and self.action[0] in starts)
 
     def wake_up(self, on_done=None):
         if not self.lying():
             if on_done:
                 on_done()
             return
-        self.cancel_action()                   # also stops a lie-down that has not finished
+        self.cancel_action()                   # also stops a rest that has not settled yet
         self.resting = False
-        self.play('getup', on_done)
+        self.play(REST_ACTIONS[self.rest_kind][1], on_done)
+
+    def show_face(self, name, seconds=4.0):
+        """Show one of the EXPRESSIONS for a few seconds (None clears it)."""
+        if name is None:
+            self.expression = None
+        else:
+            if name not in EXPRESSIONS:
+                raise ValueError(f'Unknown face: {name}')
+            now = time.monotonic()
+            self.expression = (name, now, now + seconds)
+        self.draw()
+
+    def current_face(self):
+        if self.expression and time.monotonic() < self.expression[2]:
+            return self.expression[0]
+        return None
 
     def cancel_action(self):
         if self._action_timer:
@@ -857,7 +1242,7 @@ class Character(tk.Canvas):
 
     def _animate(self):
         self.draw()
-        busy = self.walking or self.action
+        busy = self.walking or self.action or self.current_face()
         self._timer = self.after(33 if busy else int(IDLE_LOOP*1000/IDLE_STEPS), self._animate)
 
     # ---- pose -------------------------------------------------------------
@@ -871,14 +1256,25 @@ class Character(tk.Canvas):
         else:
             loop_t = (now - self.started) % (IDLE_LOOP*3)
             i = int(loop_t / IDLE_LOOP * IDLE_STEPS)
-            if self.resting:
+            breath = math.sin(i % IDLE_STEPS / IDLE_STEPS * 4*math.pi)
+            if self.resting and self.rest_kind == 'meditate':
+                # Sitting still on the mat, breathing slowly, now and then a small sparkle.
+                P.update(sit=1, face='meditate', sy=1 + .03*breath, sx=1 - .015*breath, h1=(-7.8, 9), h2=(7.8, 9),
+                         nod=1.5*breath, spark=(1 + (i // 16) % 3) if (i // 16) % 4 == 0 else 0)
+            elif self.resting and self.rest_kind == 'cloud':
+                # Asleep on a cloud that floats up and down a little.
+                P.update(lie=1, cloud=1, float=CLOUD_FLOAT + 4*math.sin(i % IDLE_STEPS / IDLE_STEPS * 2*math.pi),
+                         face='asleep', sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4, h1=(-6, -2), h2=(6, -2))
+            elif self.resting:
                 # Asleep on the ground: slow breathing and z's.
-                breath = math.sin(i % IDLE_STEPS / IDLE_STEPS * 4*math.pi)
                 P.update(lie=1, eyes=EYES_BLINK, sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4,
                          h1=(-6, -2), h2=(6, -2))
             else:
                 idle_pose(P, i)
-                if self.gaze is not None:
+                face = self.current_face()
+                if face:
+                    expression_pose(P, face, now - self.expression[1])
+                elif self.gaze is not None:
                     P['look'], P['look_y'] = self.gaze
                     P['nod'] += 3*self.gaze[1]               # the head follows the eyes a little
         if self.action:

@@ -11,7 +11,7 @@ from tkinter import ttk, messagebox
 from .core import MOODS
 from . import words
 from . import friends
-from .characters import Character, ACTION_MS, INK as HEART_INK, ease, opaque_rectangles, pillow_available
+from .characters import Character, ACTION_MS, FACES, FACE_NAMES, MOOD_FACE, INK as HEART_INK, ease, opaque_rectangles, pillow_available
 
 EDGE='#3d3548'
 
@@ -32,6 +32,13 @@ class XImage(ctypes.Structure):
               ('data',ctypes.c_void_p),('byte_order',ctypes.c_int),('bitmap_unit',ctypes.c_int),
               ('bitmap_bit_order',ctypes.c_int),('bitmap_pad',ctypes.c_int),('depth',ctypes.c_int),
               ('bytes_per_line',ctypes.c_int),('bits_per_pixel',ctypes.c_int)]
+
+# The face MOODI makes when it drops by with kind words for a feeling (0.24).
+WORDS_FACE = {'sadness': 'hopeful', 'demotivated': 'hopeful', 'fear': 'hopeful', 'anxiety': 'relaxed',
+              'anger': 'relaxed', 'sleepy': 'sleepy', 'unproductive': 'determined', 'motivated': 'excited',
+              'productive': 'proud', 'calm': 'relaxed', 'joy': 'happy', 'disgust': 'cheeky'}
+# Faces MOODI pulls now and then by itself, while it waits.
+IDLE_FACES = ('thinking', 'bored', 'cheeky', 'happy', 'shy', 'confused', 'hopeful', 'relaxed', 'proud', 'amazed')
 
 
 def scan_rectangles(mask):
@@ -507,6 +514,8 @@ class Companion:
         self.wake_at=None              # when a rest ends by itself
         self.pointer_far=True          # the pointer was far away (so its return earns a wave)
         self.last_wave=0
+        self.hover_since=None          # when the pointer came to rest on MOODI (a shy smile after a moment)
+        self.last_shy=0
         self.chosen=tk.StringVar(value='')
         self.pressure=tk.StringVar(value='')
         self.intensity=tk.StringVar(value='3')
@@ -542,6 +551,13 @@ class Companion:
         play.add_command(label='Jump',command=lambda:self.perform(['jump']))
         play.add_command(label='Send hearts',command=lambda:self.perform(['love']))
         play.add_command(label='The whole show',command=lambda:self.perform(['dance','jump','love']))
+        play.add_separator()
+        play.add_command(label='Meditate',command=lambda:self.rest('meditate',manual=True))
+        play.add_command(label='Nap on a cloud',command=lambda:self.rest('cloud',manual=True))
+        faces=tk.Menu(play,tearoff=False,font=(FONT,10))
+        for name in FACES:
+            faces.add_command(label=FACE_NAMES[name],command=lambda name=name:self.make_face(name))
+        play.add_cascade(label='Faces',menu=faces)
         self.menu.add_cascade(label='Play',menu=play)
         self.friends_menu=tk.Menu(self.menu,tearoff=False,font=(FONT,10),postcommand=self.fill_friends_menu)
         self.menu.add_cascade(label='Friends',menu=self.friends_menu)
@@ -573,7 +589,9 @@ class Companion:
     def drag_motion(self,event):
         if not self.drag:return
         dx=event.x_root-self.drag[0];dy=event.y_root-self.drag[1]
-        if abs(dx)+abs(dy)>self.drag_threshold:self.moved=True
+        if abs(dx)+abs(dy)>self.drag_threshold:
+            if not self.moved and not self.character.lying():self.make_face('surprised',30)
+            self.moved=True
         if self.moved:
             x=max(0,min(self.root.winfo_screenwidth()-self.root.winfo_width(),self.drag[2]+dx))
             y=max(0,min(self.root.winfo_screenheight()-self.root.winfo_height(),self.drag[3]+dy))
@@ -581,6 +599,7 @@ class Companion:
             self.reposition_bubble()
 
     def drag_end(self,event):
+        if self.drag and self.moved and not self.character.lying():self.make_face('happy',2.5)
         if self.drag and not self.moved:
             # Wait a moment: a second click turns this into a double-click.
             self.cancel_click()
@@ -602,7 +621,7 @@ class Companion:
     def pet(self,event=None):
         """Double-click: a happy jump and a few hearts."""
         self.cancel_click();self.drag=None
-        self.wake(lambda:self.perform(['jump','love']))
+        self.wake(lambda:(self.perform(['jump','love']),self.make_face('laughing',3.2)))
 
     def show_menu(self,event):
         x=getattr(event,'x_root',self.root.winfo_rootx())
@@ -678,6 +697,7 @@ class Companion:
         """A task was ticked off: a little hop and two hearts, if MOODI is here to see it."""
         if self.app.closed or self.state!='present' or self.character.walking:return
         if self.walk_duration_ms:self.character.play('hop')
+        self.make_face('proud',3)
         self.hearts.burst(2)
 
     def type_in_bubble(self,target=None):
@@ -810,9 +830,17 @@ class Companion:
         """The 20-minute visit's words and the gesture that goes with them."""
         try:mood,line,reminder=self.choose_words()
         except (sqlite3.Error,OSError):mood,line,reminder=None,None,words.HYDRATE
-        return (line or reminder,reminder if line else ''),words.gesture_for(mood)
+        return (line or reminder,reminder if line else ''),words.gesture_for(mood),WORDS_FACE.get(mood,'happy')
 
-    def visit(self,acts=None,said=None,act=None,reply=None):
+    def make_face(self,name,seconds=4.5):
+        """Show one of the faces for a while (only when MOODI is up and about)."""
+        if not name or self.app.closed or self.character.walking:return
+        if self.character.lying():
+            self.wake(lambda:self.character.show_face(name,seconds))
+        else:
+            self.character.show_face(name,seconds)
+
+    def visit(self,acts=None,said=None,act=None,reply=None,face=None):
         """Drop by without asking anything.
 
         With no acts given (the 20-minute visit): walk in, say a few kind words in a
@@ -825,12 +853,13 @@ class Companion:
             if said is None:self.plan_visit()
             self.destroy_bubble()
             self.visiting=True
-            if said is None:said,act=self.kind_words()
+            if said is None:said,act,face=self.kind_words()
             self.said=said;self.reply=reply
             def speak_here():
                 if self.app.closed or not self.visiting:return
                 self._show_bubble('words')
                 self.run_acts([act])
+                self.make_face(face,6)
                 if not self.waits_for_answer():self.depart_timer=self.root.after(self.words_ms,self.words_over)
             self.wake(speak_here)
             return
@@ -839,9 +868,9 @@ class Companion:
         self.destroy_bubble()
         self.visiting=True
         if acts is None:
-            if said is None:said,act=self.kind_words()
+            if said is None:said,act,face=self.kind_words()
             self.said=said;self.reply=reply
-            mood_act=act
+            mood_act=act;mood_face=face
             def spoken():
                 if not self.visiting:
                     self.gesture('land',self.greet);return
@@ -850,6 +879,7 @@ class Companion:
                     if self.app.closed or not self.visiting:return
                     self._show_bubble('words')
                     self.run_acts([mood_act])
+                    self.make_face(mood_face,6)
                     if not self.waits_for_answer():self.depart_timer=self.root.after(self.words_ms,self.words_over)
                 self.gesture('land',speak)
             self.enter(self.home_x(),spoken)
@@ -941,6 +971,7 @@ class Companion:
         self.app.schedule.reset(minutes=10)
         self.app.message.set('A little space. I’ll ask again in 10 minutes.')
         self.step_back();self.app.refresh()
+        self.make_face('tired',2.5)
 
     def hide_temporarily(self):
         """Walk off for ten minutes, even when MOODI normally stays on screen."""
@@ -977,11 +1008,17 @@ class Companion:
             if self.walk_duration_ms:self.character.play('wave')
         self.enter(self.home_x(),lambda:self.gesture('land',settled))
 
-    def rest(self):
-        """Lie down for a while."""
-        if self.character.lying() or self.character.action or self.character.walking:return
-        self.wake_at=time.monotonic()+random.uniform(25,60)
-        self.character.lie_down()
+    def rest(self,kind='lie',manual=False):
+        """Rest for a while: lie down, nap on a floating cloud, or meditate."""
+        if manual:
+            if self.state!='present' or self.character.walking or self.bubble is not None and not self.minimized:return
+            self.stop_routine()
+            if self.character.lying():
+                self.wake(lambda:self.rest(kind,manual=True));return
+        elif self.character.lying() or self.character.action or self.character.walking:return
+        self.character.show_face(None)
+        self.wake_at=time.monotonic()+random.uniform(30,60)
+        self.character.lie_down(kind=kind)
 
     def wake(self,then=None):
         """Get up if lying down, then carry on."""
@@ -1020,6 +1057,13 @@ class Companion:
             if (self.wake_at and now>=self.wake_at) or distance<size*.6 or bubble_open:self.wake()
             self.pointer_far=distance>size*2.2
             return
+        # The pointer resting on MOODI for a moment: a shy smile (now and then).
+        if distance<size*.45 and not busy and not bubble_open and not character.current_face():
+            if self.hover_since is None:self.hover_since=now
+            elif now-self.hover_since>1.5 and now-self.last_shy>45:
+                self.last_shy=now;self.make_face('shy',3)
+        else:
+            self.hover_since=None
         if busy or bubble_open:
             self.pointer_far=self.pointer_far and distance>size*2.2
             return
@@ -1031,9 +1075,13 @@ class Companion:
         if distance>size*2.2:self.pointer_far=True
         if now>=self.next_idle:
             self.next_idle=now+random.uniform(40,90)
-            choice=random.choices(('rest','wave','hop','stretch'),weights=(4,3,2,1))[0]
+            choice=random.choices(('rest','cloud','meditate','wave','hop','stretch','face'),
+                                  weights=(2,2,2,3,2,1,3))[0]
             if not self.walk_duration_ms:return
-            if choice=='rest':self.rest()
+            if choice=='rest':self.rest('lie')
+            elif choice=='cloud':self.rest('cloud')
+            elif choice=='meditate':self.rest('meditate')
+            elif choice=='face':self.make_face(random.choice(IDLE_FACES),4)
             elif choice=='wave':self.last_wave=now;character.play('wave',duration_ms=900)
             elif choice=='hop':character.play('hop')
             else:character.play('getup',duration_ms=700)        # a stretch, standing
@@ -1067,9 +1115,9 @@ class Companion:
                 self.mail.append({'kind':'request','name':request['name'],'uid':request['uid']})
         self.deliver_mail()
 
-    def note(self,text,second=''):
+    def note(self,text,second='',face='happy'):
         """A short message from MOODI itself (for example, that a hi could not be sent)."""
-        self.mail.append({'kind':'note','name':'','uid':None,'text':text,'second':second})
+        self.mail.append({'kind':'note','name':'','uid':None,'text':text,'second':second,'face':face})
         self.deliver_mail()
 
     def mail_free(self):
@@ -1082,18 +1130,20 @@ class Companion:
         item=self.mail.pop(0)
         name=item['name']
         if item['kind']=='hi':
-            said=(f'{name} says hi!','A little wave from a friend, just for you.');act='wave'
+            said=(f'{name} says hi!','A little wave from a friend, just for you.');act='wave';face='excited'
         elif item['kind']=='hearts':
-            said=(f'{name} sent you hearts.','Someone is thinking of you right now.');act='love'
+            said=(f'{name} sent you hearts.','Someone is thinking of you right now.');act='love';face='in_love'
         elif item['kind']=='update':
             said=(f'A new MOODI is ready: version {item["version"]}.',
-                  (item.get('notes') or 'It brings the newest changes.')+' Your journal stays just as it is.');act='wave'
+                  (item.get('notes') or 'It brings the newest changes.')+' Your journal stays just as it is.')
+            act='wave';face='amazed'
         elif item['kind']=='request':
             said=(f'{name} wants to be friends with your MOODI.',
-                  'Friends can send each other a hi or hearts. Nothing from your journal is shared.');act='wave'
+                  'Friends can send each other a hi or hearts. Nothing from your journal is shared.')
+            act='wave';face='hopeful'
         else:
-            said=(item['text'],item.get('second',''));act='wave'
-        self.visit(said=said,act=act,reply=item if item['kind']!='note' else None)
+            said=(item['text'],item.get('second',''));act='wave';face=item.get('face') or 'happy'
+        self.visit(said=said,act=act,reply=item if item['kind']!='note' else None,face=face)
 
     def waits_for_answer(self):
         """Friend requests and updates stay up until answered; other words close by themselves."""
@@ -1131,8 +1181,10 @@ class Companion:
         if self.state=='present' and not self.character.walking and self.walk_duration_ms:
             if kind=='hearts':
                 self.character.play('love');self.heart_timer=self.root.after(int(ACTION_MS['love']*.34),lambda:self.send_hearts(4))
+                self.make_face('in_love',2.5)
             else:
                 self.character.play('wave',duration_ms=900)
+                self.make_face('happy',2.5)
 
     def reposition_bubble(self):
         if self.minimized and self.chip is not None:
@@ -1272,6 +1324,7 @@ class Companion:
 
     def choose(self,mood):
         self.chosen.set(mood);self.set_mood(mood)
+        self.make_face(MOOD_FACE.get(mood),3.5)
         for key,control in self.mood_buttons.items():
             control.configure(bg=MOODS[key][2] if key==mood else '#f4eff9')
         self.status.set(f'{MOODS[mood][1]} is here. Choose your pressure, then save.')
@@ -1296,6 +1349,7 @@ class Companion:
         self.draft=''
         if self.update_box and self.update_box.winfo_exists():self.update_box.delete('1.0','end')
         self.app.schedule.reset();self.app.refresh();self.ask('noted' if note else 'thanks')
+        self.make_face('happy',3)
         self.plan_visit()                              # kind words follow 20 minutes after this check-in
         # A thank-you: hands to the heart and a few hearts, then off it goes.
         if self.walk_duration_ms:
