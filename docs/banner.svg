@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="925" height="180" viewBox="0 0 925 180" role="img" aria-labelledby="t d">
+  <title id="t">MOODI: My Own Observations, Dreams &amp; Ideas</title>
+  <desc id="d">Your little AI companion for the emotions, ideas, and stories behind every day.</desc>
+  <rect x="0" y="0" width="925" height="180" fill="#1a1a1a"/>
+  <rect x="16.5" y="15.5" width="882" height="158" rx="30" fill="#1a1a1a" stroke="#333333" stroke-width="1"/>
+  <g font-family="Helvetica Neue, Helvetica, Arial, Liberation Sans, sans-serif" text-anchor="middle">
+    <text x="441" y="76" font-size="44" font-weight="700" fill="#ffffff">MOODI</text>
+    <text x="458" y="114" font-size="16.5" fill="#ffffff">My Own Observations, Dreams &amp; Ideas</text>
+    <text x="458" y="149" font-size="15" fill="#a3a3a3">Your little AI companion for the emotions, ideas, and stories behind every day.</text>
+  </g>
+  <path d="M536.5 80.5 C529 75 528 70.5 528 68.6 C528 65.6 530.3 63.4 533.1 63.4 C534.6 63.4 535.8 64.2 536.5 65.4 C537.2 64.2 538.4 63.4 539.9 63.4 C542.7 63.4 545 65.6 545 68.6 C545 70.5 544 75 536.5 80.5 Z" fill="none" stroke="#ff6b6b" stroke-width="2" stroke-linejoin="round"/>
+</svg>

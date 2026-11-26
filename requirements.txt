@@ -1,0 +1,2 @@
+# Optional for visual previews and shareable PNG cards. The journal still works without it.
+Pillow>=11,<14

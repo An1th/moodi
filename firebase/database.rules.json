@@ -1,0 +1,56 @@
+{
+  "rules": {
+    "codes": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && !data.exists() && newData.val() === auth.uid",
+        ".validate": "$code.matches(/^[A-HJ-NP-Z2-9]{6}$/)"
+      }
+    },
+    "users": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['code', 'name'])",
+        "code": { ".validate": "newData.isString() && newData.parent().parent().parent().child('codes').child(newData.val()).val() === $uid" },
+        "name": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
+        "$other": { ".validate": false }
+      }
+    },
+    "requests": {
+      "$to": {
+        ".read": "auth != null && auth.uid === $to",
+        "$from": {
+          ".write": "auth != null && (auth.uid === $from || (auth.uid === $to && !newData.exists()))",
+          ".validate": "$from !== $to && newData.hasChildren(['name', 'at']) && root.child('users').child($to).exists()",
+          "name": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
+          "at": { ".validate": "newData.val() === now" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+    "friends": {
+      "$owner": {
+        ".read": "auth != null && auth.uid === $owner",
+        "$other": {
+          ".write": "auth != null && (auth.uid === $owner || (auth.uid === $other && !newData.exists()))",
+          ".validate": "$other !== $owner && newData.isBoolean() && newData.val() === true"
+        }
+      }
+    },
+    "inbox": {
+      "$to": {
+        ".read": "auth != null && auth.uid === $to",
+        "$msg": {
+          ".write": "auth != null && ((auth.uid === $to && !newData.exists()) || (!data.exists() && root.child('friends').child($to).child(auth.uid).val() === true))",
+          ".validate": "newData.hasChildren(['from', 'name', 'kind', 'at'])",
+          "from": { ".validate": "newData.val() === auth.uid" },
+          "name": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
+          "kind": { ".validate": "newData.val() === 'hi' || newData.val() === 'hearts'" },
+          "at": { ".validate": "newData.val() === now" },
+          "$other": { ".validate": false }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.sqlite3*
+*.db
+moodi-backup-*.json
+moodi-20*.md
+.DS_Store
+
+.env
+.env.*
+scratch-journal/
+.update-backup/
