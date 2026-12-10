@@ -32,6 +32,8 @@ DEFAULT_SETTINGS = {
     'appearance': '',
     'surprise_visits': True,
     'stay_on_screen': True,
+    'last_deadline_day': '',      # the day MOODI last listed the deadlines (first visit of the day)
+    'last_due_nudge_day': '',     # the day of the afternoon reminder about what is due today
 }
 TEXT_FIELDS = ('topic', 'note', 'idea', 'progress')
 
@@ -59,9 +61,12 @@ def validate_settings(values: dict) -> dict:
     for name in ('paused', 'always_on_top', 'surprise_visits', 'stay_on_screen'):
         if type(settings[name]) is not bool:
             raise ValueError(f'{name} must be true or false.')
-    value = settings['last_summary_day']
-    if value:
-        date.fromisoformat(value)
+    for name in ('last_summary_day', 'last_deadline_day', 'last_due_nudge_day'):
+        value = settings[name]
+        if type(value) is not str:
+            raise ValueError(f'{name} must be a date.')
+        if value:
+            date.fromisoformat(value)
     if type(settings['appearance']) is not str or len(settings['appearance']) > 200:
         raise ValueError('Keep the picture description of you under 200 characters.')
     return settings
@@ -108,6 +113,10 @@ class Store:
         if 'quick' not in {row[1] for row in self.db.execute('PRAGMA table_info(entries)')}:
             with self.db:
                 self.db.execute('ALTER TABLE entries ADD COLUMN quick INTEGER NOT NULL DEFAULT 0')
+        # A to-do can have a deadline (0.25): an ISO date, or NULL.
+        if 'due' not in {row[1] for row in self.db.execute('PRAGMA table_info(todos)')}:
+            with self.db:
+                self.db.execute('ALTER TABLE todos ADD COLUMN due TEXT')
         if sys.platform != 'win32':
             self.path.chmod(0o600)
 
@@ -169,16 +178,46 @@ class Store:
             self.db.execute('DELETE FROM entries WHERE id=?', (entry_id,))
 
     # ---- to-do list -------------------------------------------------------------
-    def add_todo(self, text: str, when: datetime | None = None) -> int:
+    @staticmethod
+    def _task_text(text):
         if not isinstance(text, str) or not text.strip():
             raise ValueError('Write the task first.')
         text = ' '.join(text.split())
         if len(text) > 200:
             raise ValueError('Keep a task under 200 characters.')
+        return text
+
+    @staticmethod
+    def _due(due):
+        if due in (None, ''):
+            return None
+        if isinstance(due, datetime):
+            due = due.date()
+        if isinstance(due, date):
+            return due.isoformat()
+        return date.fromisoformat(str(due)).isoformat()
+
+    def add_todo(self, text: str, when: datetime | None = None, due=None) -> int:
+        text = self._task_text(text)
         with self.db:
-            cursor = self.db.execute('INSERT INTO todos(text,created_at) VALUES (?,?)',
-                                     (text, (when or datetime.now().astimezone()).isoformat()))
+            cursor = self.db.execute('INSERT INTO todos(text,created_at,due) VALUES (?,?,?)',
+                                     (text, (when or datetime.now().astimezone()).isoformat(), self._due(due)))
         return cursor.lastrowid
+
+    def update_todo(self, todo_id: int, text: str, due=None):
+        """Change a task's words and its deadline (None or '' takes the deadline away)."""
+        text = self._task_text(text)
+        with self.db:
+            changed = self.db.execute('UPDATE todos SET text=?, due=? WHERE id=?', (text, self._due(due), todo_id)).rowcount
+        if not changed:
+            raise ValueError('That task is no longer on the list.')
+
+    def deadlines(self, today: date | None = None, days: int = 3) -> list[dict]:
+        """Open tasks due within `days` days of today, overdue ones included, soonest first."""
+        today = today or datetime.now().astimezone().date()
+        last = (today + timedelta(days=days)).isoformat()
+        return [dict(r, done=False) for r in self.db.execute(
+            'SELECT * FROM todos WHERE done_at IS NULL AND due IS NOT NULL AND due<=? ORDER BY due,id', (last,))]
 
     def set_todo_done(self, todo_id: int, done: bool = True, when: datetime | None = None):
         stamp = (when or datetime.now().astimezone()).isoformat() if done else None

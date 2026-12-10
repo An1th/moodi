@@ -6,11 +6,13 @@ import random
 import sqlite3
 import sys
 import time
+from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox
 from .core import MOODS
 from . import words
 from . import friends
+from . import assistant
 from .characters import Character, ACTION_MS, FACES, FACE_NAMES, MOOD_FACE, INK as HEART_INK, ease, opaque_rectangles, pillow_available
 
 EDGE='#3d3548'
@@ -501,6 +503,7 @@ class Companion:
         self.last_words={}             # the last line said for each feeling, so the next one differs
         self.said=('','')              # what the bubble says on this visit: (main line, second line)
         self.reply=None                # on a friend's visit: who sent it, so the bubble can answer
+        self.filed=''                  # how the last quick update was sorted ("Filed as 1 to-do and a note.")
         self.mail=[]                   # friends' hi, hearts and requests waiting until MOODI is free
         self.words_ms=14000            # how long the kind words stay up
         self.next_visit=0
@@ -566,6 +569,7 @@ class Companion:
         self.menu.add_command(label='Weekly report',command=app.open_weekly)
         self.menu.add_command(label='My day & illustrated report',command=app.open_journal)
         self.menu.add_command(label='Settings',command=app.open_settings)
+        self.menu.add_command(label='Ask MOODI…',command=app.open_ask)
         self.menu.add_command(label='Check for updates',command=lambda:app.check_updates(manual=True))
         self.menu.add_separator()
         self.menu.add_checkbutton(label='Pause automatic prompts',variable=app.paused_var,command=app.toggle_pause)
@@ -1084,7 +1088,7 @@ class Companion:
             elif choice=='face':self.make_face(random.choice(IDLE_FACES),4)
             elif choice=='wave':self.last_wave=now;character.play('wave',duration_ms=900)
             elif choice=='hop':character.play('hop')
-            else:character.play('getup',duration_ms=700)        # a stretch, standing
+            else:character.play('stretch')                      # a stretch, standing
 
     def restore(self):
         self.hidden_timer=None
@@ -1133,6 +1137,8 @@ class Companion:
             said=(f'{name} says hi!','A little wave from a friend, just for you.');act='wave';face='excited'
         elif item['kind']=='hearts':
             said=(f'{name} sent you hearts.','Someone is thinking of you right now.');act='love';face='in_love'
+        elif item['kind']=='deadlines':
+            said=(item['head'],item['lines']);act='wave';face=item.get('face','determined')
         elif item['kind']=='update':
             said=(f'A new MOODI is ready: version {item["version"]}.',
                   (item.get('notes') or 'It brings the newest changes.')+' Your journal stays just as it is.')
@@ -1147,7 +1153,28 @@ class Companion:
 
     def waits_for_answer(self):
         """Friend requests and updates stay up until answered; other words close by themselves."""
-        return bool(self.reply and self.reply.get('kind') in ('request','update'))
+        return bool(self.reply and self.reply.get('kind') in ('request','update','deadlines'))
+
+    def remind_deadlines(self,tasks,afternoon=False):
+        """Tell the user what is due: in the first visit of the day, and again on the due day."""
+        if not tasks:return
+        today=datetime.now().astimezone().date()
+        late=[t for t in tasks if t['due']<today.isoformat()]
+        if afternoon:
+            head='Today is the day for '+('this:' if len(tasks)==1 else f'these {len(tasks)} things:')
+        elif len(tasks)==1:
+            head='One deadline is coming up.' if not late else 'One task is past its deadline.'
+        else:
+            head=f'{len(tasks)} deadlines are coming up.' if not late else f'{len(tasks)} deadlines, {len(late)} already past.'
+        lines='\n'.join(f"• {t['text']}: {assistant.describe_due(t['due'],today)}" for t in tasks[:6])
+        if len(tasks)>6:lines+=f'\n…and {len(tasks)-6} more on your list.'
+        self.mail=[m for m in self.mail if m['kind']!='deadlines']
+        self.mail.append({'kind':'deadlines','name':'','uid':None,'head':head,'lines':lines,
+                          'face':'worried' if late else 'determined'})
+        self.deliver_mail()
+
+    def open_list_from_reminder(self):
+        self.dismiss();self.app.open_todos()
 
     def offer_update(self,info):
         self.mail=[m for m in self.mail if m['kind']!='update']
@@ -1249,6 +1276,8 @@ class Companion:
         wrap = 215 if compact else 285
         prompt = 'How are you feeling?' if compact else texts[kind]
         label(frame,prompt,size=11,bold=True,wraplength=wrap,justify='left').pack(anchor='w',pady=(4,5 if compact else 12))
+        if kind=='noted' and self.filed:
+            label(frame,self.filed,size=10,wraplength=wrap,justify='left').pack(anchor='w',pady=(0,10))
         if kind=='checkin':
             choices=tk.Frame(frame,bg=CARD);choices.pack(fill='x')
             self.mood_buttons={}
@@ -1297,6 +1326,10 @@ class Companion:
                 row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
                 button(row,'Accept',self.accept_friend,primary=True).pack(side='left',fill='x',expand=True)
                 button(row,'Not now',self.dismiss).pack(side='right',padx=(6,0))
+            elif reply and reply['kind']=='deadlines':
+                row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
+                button(row,'Open my to-do list',self.open_list_from_reminder,primary=True).pack(side='left',fill='x',expand=True)
+                button(row,'Got it',self.dismiss).pack(side='right',padx=(6,0))
             elif reply and reply['kind']=='update':
                 row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
                 button(row,'Update now',self.accept_update,primary=True).pack(side='left',fill='x',expand=True)
@@ -1339,15 +1372,37 @@ class Companion:
             self.status.set(f'Sending {"hi" if kind=="hi" else "hearts"} to {name}…')
             self.app.send_to_friend_named(kind,name,self.status.set)
             return
+        text=self.quick_update()
+        if assistant.is_question(text):
+            # "Did I tell you about the proposal?": an answer from the journal, nothing is saved.
+            self.make_face('thinking',1.2)
+            try:result=assistant.answer(self.app.store,text)
+            except (sqlite3.Error,OSError) as error:
+                self.status.set(str(error));return
+            shown=assistant.answer_text(result,limit=3)
+            if len(result['lines'])>3:shown+=f"\n…and {len(result['lines'])-3} more. Right-click me, Ask MOODI, to see them all."
+            self.status.set(shown)
+            self.root.after(1200,lambda:self.make_face('happy' if result['found'] else 'confused',3))
+            self.draft=''
+            if self.update_box and self.update_box.winfo_exists():self.update_box.delete('1.0','end')
+            self.app.remember_question(text,result)
+            return
         if not self.chosen.get():self.status.set('Choose a feeling first.');return
         if not self.pressure.get():self.status.set('Choose your pressure from 0 (none) to 5 (very high).');return
-        note=self.quick_update()
+        # Sort the words into the journal: to-dos (with deadlines), progress, ideas and the note.
+        parts=assistant.sort_update(text)
         try:
-            self.app.store.add(mood=self.chosen.get(),intensity=int(self.intensity.get()),pressure=int(self.pressure.get()),note=note,quick=True)
+            self.app.store.add(mood=self.chosen.get(),intensity=int(self.intensity.get()),pressure=int(self.pressure.get()),
+                               topic=parts['topic'][:160],note=parts['note'],idea=parts['idea'],progress=parts['progress'],quick=True)
+            for task,due in parts['tasks']:
+                self.app.store.add_todo(task[:200],due=due)
         except (ValueError,sqlite3.Error,OSError) as error:
             self.status.set(str(error));return
+        self.filed=assistant.sorted_summary(parts) if (parts['tasks'] or parts['idea'] or parts['progress'] or parts['topic']) else ''
+        note=text
         self.draft=''
         if self.update_box and self.update_box.winfo_exists():self.update_box.delete('1.0','end')
+        if parts['tasks']:self.app.todos_changed()
         self.app.schedule.reset();self.app.refresh();self.ask('noted' if note else 'thanks')
         self.make_face('happy',3)
         self.plan_visit()                              # kind words follow 20 minutes after this check-in
@@ -1355,7 +1410,7 @@ class Companion:
         if self.walk_duration_ms:
             self.character.play('love',duration_ms=self.acknowledgement_ms)
             self.heart_timer=self.root.after(int(self.acknowledgement_ms*.34),lambda:self.send_hearts(4))
-        self.depart_timer=self.root.after(self.acknowledgement_ms,self.step_back)
+        self.depart_timer=self.root.after(self.acknowledgement_ms+(3500 if self.filed else 0),self.step_back)
 
     def add_more(self):
         mood=self.chosen.get();intensity=self.intensity.get();pressure=self.pressure.get()

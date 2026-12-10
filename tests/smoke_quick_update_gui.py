@@ -71,8 +71,11 @@ def main():
             c.choose('joy');c.pressure.set('2')
             c.update_box.event_generate('<Return>');root.update()
             latest=store.latest()
-            assert latest['mood']=='joy' and latest['note']=='Finished the first draft of chapter 2.\nTwo pages to go.',latest['note']
+            # MOODI sorts the words (0.25): the finished draft is work progress, the rest a note.
+            assert latest['mood']=='joy' and latest['progress']=='Finished the first draft of chapter 2.',dict(latest)
+            assert latest['note']=='Two pages to go.',latest['note']
             assert c.bubble_mode=='noted' and c.draft=='' and c.update_box is None
+            assert 'work progress' in c.filed and 'a note' in c.filed,c.filed
             # No words: saved as before.
             c.dismiss();c.ask();root.update()
             assert c.update_box.get('1.0','end').strip()==''

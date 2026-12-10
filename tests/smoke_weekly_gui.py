@@ -67,11 +67,11 @@ def main():
             cell=[l.cget('text') for l in labels(table.grid_slaves(row=2,column=today.weekday())[0])]
             assert 'Prepare the proposal' in cell,cell
             # A quick update typed in the bubble today is kept with today's feelings, under its summary.
-            c.ask();root.update();c.choose('joy');c.pressure.set('1');c.update_box.insert('1.0','Draft is done.');c.save();root.update()
+            c.ask();root.update();c.choose('joy');c.pressure.set('1');c.update_box.insert('1.0','Feeling good about the draft.');c.save();root.update()
             c.dismiss();app.weekly.refresh();settle()
             table=weekly.body.winfo_children()[0]
             got=[l.cget('text') for l in labels(table.grid_slaves(row=8,column=today.weekday())[0])]
-            assert got[-1]=='Draft is done.' and 'happy' in got[0],got
+            assert got[-1]=='Feeling good about the draft.' and 'happy' in got[0],got
             # Clearing finished tasks from the to-do list does not empty the report.
             store.clear_done_todos();app.todos_changed();settle()
             assert weekly.report['total']==3 and store.todos()==[]
@@ -83,7 +83,7 @@ def main():
             for name in ('week.md','week.csv'):
                 target=Path(tmp)/name;weekly.write(target)
                 text=target.read_text(encoding='utf-8')
-                assert 'Read the manuscript' in text and 'Monday' in text and 'Work progress' in text and 'Brainstorming ideas' in text and 'How did I feel overall that day' in text and 'Draft is done.' in text,text
+                assert 'Read the manuscript' in text and 'Monday' in text and 'Work progress' in text and 'Brainstorming ideas' in text and 'How did I feel overall that day' in text and 'Feeling good about the draft.' in text,text
             assert (Path(tmp)/'week.md').read_text(encoding='utf-8').count('| --- |')==1 or '--- |' in (Path(tmp)/'week.md').read_text(encoding='utf-8')
             # A narrower window re-wraps without errors.
             window.geometry(f'700x500+0+0');settle(.5)

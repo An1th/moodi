@@ -81,7 +81,9 @@ STYLE = {
                     jitter=0,   idle_bob=1,   idle_sway=4,  breathe=.025, idle_jitter=0, glance=True, energy=.6),
 }
 ACTION_MS = {'land': 420, 'wave': 1100, 'hop': 420, 'jump': 900, 'dance': 3600, 'love': 1500, 'turn': 320,
-             'lie': 1100, 'getup': 900, 'cloudlie': 1700, 'cloudup': 1300, 'sitdown': 1100, 'standup': 900}
+             'lie': 1100, 'getup': 900, 'cloudlie': 1700, 'cloudup': 1300, 'sitdown': 1100, 'standup': 900,
+             'stretch': 1000}
+BELLY_HANDS = ((8, -10), (8, -10))   # lying on its back (0.25): hands resting on the tummy
 # Ways to rest: the action that starts it and the one that ends it.
 REST_ACTIONS = {'lie': ('lie', 'getup'), 'cloud': ('cloudlie', 'cloudup'), 'meditate': ('sitdown', 'standup')}
 SIT_DROP = 18               # how far the body comes down when sitting cross-legged
@@ -246,19 +248,21 @@ def action_pose(P, name, u):
     up = lambda k=1.: ((-22*k, -58*k), (22*k, -58*k))        # both arms up and out
     if name == 'lie':
         # Lie down for a rest: tip back slowly onto the ground, eyes closing on the way.
+        # (0.25) It turns to the side first, so it lies on its back, face up.
         k = ease(u)
-        P.update(lie=k, bob=0, tilt=0, nod=0, look=0, look_y=0, jitter=0, droop=0, yawn=.6*math.sin(min(1, u*2.5)*math.pi))
+        P.update(lie=k, profile=ease(min(1, u*2.5)), bob=0, tilt=0, nod=0, look=0, look_y=0, jitter=0, droop=0,
+                 yawn=.6*math.sin(min(1, u*2.5)*math.pi))
         if u > .6:
-            P['eyes'] = EYES_BLINK
-        P['h1'] = (-6*k, -2*k); P['h2'] = (6*k, -2*k)
+            P['face'] = 'asleep'
+        P['h1'] = (BELLY_HANDS[0][0]*k, BELLY_HANDS[0][1]*k); P['h2'] = (BELLY_HANDS[1][0]*k, BELLY_HANDS[1][1]*k)
     elif name == 'getup':
         # Wake up: a stretch while still lying, then sit up and stand.
         k = 1 - ease(min(1, u/.75))
-        P.update(lie=k, bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
+        P.update(lie=k, profile=1 - ease(max(0, (u-.5)/.45)), bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
         if u < .3:
             s = math.sin(u/.3*math.pi)
             P['eyes'] = EYES_BLINK
-            P['h1'] = (-14*s, -40*s); P['h2'] = (14*s, -40*s); P['yawn'] = s
+            P['h1'] = (8 - 22*s, -10 - 30*s); P['h2'] = (8 + 6*s, -10 - 30*s); P['yawn'] = s
         elif u > .8:
             r = math.sin((u-.8)/.2*math.pi)
             P.update(sy=1 - .08*r, sx=1 + .06*r)
@@ -336,20 +340,26 @@ def action_pose(P, name, u):
         # A little cloud puffs up under MOODI, which lies down on it and floats up.
         c = ease(min(1, u/.35))
         k = ease(min(1, max(0, (u-.25)/.5)))
-        P.update(cloud=c, lie=k, float=CLOUD_FLOAT*ease(max(0, (u-.55)/.45)), bob=0, tilt=0, nod=0, look=0,
-                 look_y=0, jitter=0, droop=0, yawn=.6*math.sin(min(1, max(0, u-.2)*2.5)*math.pi))
+        P.update(cloud=c, lie=k, profile=ease(min(1, max(0, (u-.2)/.3))), float=CLOUD_FLOAT*ease(max(0, (u-.55)/.45)),
+                 bob=0, tilt=0, nod=0, look=0, look_y=0, jitter=0, droop=0,
+                 yawn=.6*math.sin(min(1, max(0, u-.2)*2.5)*math.pi))
         if u > .6:
             P['face'] = 'asleep'
-        P['h1'] = (-6*k, -2*k); P['h2'] = (6*k, -2*k)
+        P['h1'] = (BELLY_HANDS[0][0]*k, BELLY_HANDS[0][1]*k); P['h2'] = (BELLY_HANDS[1][0]*k, BELLY_HANDS[1][1]*k)
     elif name == 'cloudup':
         # Float down, sit up and stand; the cloud puffs away.
         k = 1 - ease(min(1, u/.6))
-        P.update(lie=k, float=CLOUD_FLOAT*(1 - ease(min(1, u/.4))), cloud=1 - ease(max(0, (u-.55)/.45)),
-                 bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
+        P.update(lie=k, profile=1 - ease(max(0, (u-.45)/.4)), float=CLOUD_FLOAT*(1 - ease(min(1, u/.4))),
+                 cloud=1 - ease(max(0, (u-.55)/.45)), bob=0, tilt=0, nod=0, jitter=0, droop=0, look_y=0)
         if u < .25:
             s = math.sin(u/.25*math.pi)
             P['eyes'] = EYES_BLINK
-            P['h1'] = (-14*s, -40*s); P['h2'] = (14*s, -40*s); P['yawn'] = s
+            P['h1'] = (8 - 22*s, -10 - 30*s); P['h2'] = (8 + 6*s, -10 - 30*s); P['yawn'] = s
+    elif name == 'stretch':
+        # A big stretch, standing: arms up, up on the toes, a yawn.
+        s = math.sin(u*math.pi)
+        P.update(h1=(-20*s, -60*s), h2=(20*s, -60*s), sy=1 + .05*s, sx=1 - .03*s, yawn=s, tilt=0, nod=-3*s, look=0)
+        P['eyes'] = EYES_BLINK if s > .5 else P['eyes']
     elif name == 'sitdown':
         # Sit down cross-legged on a small mat, hands on the knees, eyes closing.
         k = ease(u)
@@ -675,7 +685,7 @@ def build_ops(pose, halo=False, shadow=True, view='stage'):
         (the nightcap's tail, the pencil) hang behind the head."""
         x, y = 120 + (x-120.5)*.86, 108 + (y-103)*.77
         if turn:
-            if prof and mood in ('sleepy', 'productive'):
+            if prof and mood in ('sleepy', 'productive') and lie < .5:   # lying on its back, it stays in front
                 x = 240 - x                                   # swings round to the back in one go
             x = 120 + (x-120)*tw(1, .96) - 7*turn
         return x, y
@@ -1263,12 +1273,13 @@ class Character(tk.Canvas):
                          nod=1.5*breath, spark=(1 + (i // 16) % 3) if (i // 16) % 4 == 0 else 0)
             elif self.resting and self.rest_kind == 'cloud':
                 # Asleep on a cloud that floats up and down a little.
-                P.update(lie=1, cloud=1, float=CLOUD_FLOAT + 4*math.sin(i % IDLE_STEPS / IDLE_STEPS * 2*math.pi),
-                         face='asleep', sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4, h1=(-6, -2), h2=(6, -2))
+                P.update(lie=1, profile=1, cloud=1, float=CLOUD_FLOAT + 4*math.sin(i % IDLE_STEPS / IDLE_STEPS * 2*math.pi),
+                         face='asleep', sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4,
+                         h1=BELLY_HANDS[0], h2=BELLY_HANDS[1])
             elif self.resting:
-                # Asleep on the ground: slow breathing and z's.
-                P.update(lie=1, eyes=EYES_BLINK, sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4,
-                         h1=(-6, -2), h2=(6, -2))
+                # Asleep on its back on the ground: slow breathing and z's.
+                P.update(lie=1, profile=1, face='asleep', sy=1 + .025*breath, sx=1 - .015*breath, zz=(i // 9) % 4,
+                         h1=BELLY_HANDS[0], h2=BELLY_HANDS[1])
             else:
                 idle_pose(P, i)
                 face = self.current_face()

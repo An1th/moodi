@@ -148,8 +148,10 @@ class TodoList(tk.Frame):
         self.full = full
         self.max_height = max_height
         self.on_layout = on_layout
+        self.on_type = on_type
         self.width = pixels(self, width)
         self.vars = []
+        self.editing = None            # the id of the task being edited, if any
         self.count = tk.StringVar()
         self.message = tk.StringVar()
         self.new_task = tk.StringVar()
@@ -219,14 +221,23 @@ class TodoList(tk.Frame):
         if not tasks:
             label(self.rows, 'Nothing on the list yet.\nAdd your first task below.', muted=True, size=9,
                   justify='left').pack(anchor='w', pady=6)
+        from .assistant import describe_due
+        today = datetime.now().astimezone().date()
         for task in shown:
+            if task['id'] == self.editing:
+                self.edit_row(task)
+                continue
             row = tk.Frame(self.rows, bg=CARD)
             row.pack(fill='x')
             ticked = tk.BooleanVar(value=task['done'])
             self.vars.append(ticked)
-            tk.Checkbutton(row, text=task['text'], variable=ticked, anchor='w', justify='left',
-                           wraplength=self.width - pixels(self, 52), bg=CARD, activebackground=CARD, selectcolor='#ffffff',
-                           fg=MUTED if task['done'] else INK, activeforeground=INK, highlightthickness=0, bd=0,
+            due = task.get('due')
+            late = due and not task['done'] and date.fromisoformat(due) < today
+            text = task['text'] + (f"\n    due {describe_due(due, today)}" if due and not task['done'] else '')
+            tk.Checkbutton(row, text=text, variable=ticked, anchor='w', justify='left',
+                           wraplength=self.width - pixels(self, 84 if self.full else 66), bg=CARD, activebackground=CARD,
+                           selectcolor='#ffffff', fg=MUTED if task['done'] else '#b4474f' if late else INK,
+                           activeforeground=INK, highlightthickness=0, bd=0,
                            font=(FONT, 10, 'overstrike') if task['done'] else (FONT, 10), cursor='hand2', pady=3,
                            command=lambda task=task, ticked=ticked: self.tick(task['id'], ticked.get())
                            ).pack(side='left', fill='x', expand=True)
@@ -234,6 +245,10 @@ class TodoList(tk.Frame):
                 tk.Button(row, text='×', command=lambda task=task: self.remove(task['id']), bg=CARD, fg=MUTED,
                           activebackground=CARD, relief='flat', bd=0, highlightthickness=0, font=(FONT, 12),
                           cursor='hand2').pack(side='right')
+            if not task['done']:
+                tk.Button(row, text='Edit', command=lambda task=task: self.start_edit(task['id']), bg=CARD, fg=PURPLE,
+                          activebackground=CARD, activeforeground=INK, relief='flat', bd=0, highlightthickness=0,
+                          font=(FONT, 8), cursor='hand2', padx=2).pack(side='right')
         if len(shown) < len(tasks):
             label(self.rows, f'+ {len(tasks) - len(shown)} more in the full list', muted=True, size=9).pack(anchor='w', pady=(3, 0))
         if self.viewport:
@@ -263,6 +278,68 @@ class TodoList(tk.Frame):
             for event in ('<MouseWheel>', '<Button-4>', '<Button-5>'):
                 widget.bind(event, wheel)
 
+    def start_edit(self, todo_id):
+        """Edit a task in place: its words and its deadline."""
+        self.message.set('')
+        self.editing = todo_id
+        self.refresh()
+
+    def edit_row(self, task):
+        from .assistant import describe_due
+        box = tk.Frame(self.rows, bg='#f4eff9', padx=6, pady=6)
+        box.pack(fill='x', pady=3)
+        self.edit_text = tk.StringVar(value=task['text'])
+        due = task.get('due')
+        self.edit_due = tk.StringVar(value=date.fromisoformat(due).strftime('%d %b %Y').lstrip('0') if due else '')
+        field = dict(font=(FONT, 10), bg='#ffffff', fg=INK, relief='flat', insertbackground=INK, highlightthickness=1,
+                     highlightbackground='#d9cde8', highlightcolor=PURPLE)
+        words = tk.Entry(box, textvariable=self.edit_text, **field)
+        words.pack(fill='x', ipady=4)
+        line = tk.Frame(box, bg='#f4eff9')
+        line.pack(fill='x', pady=(5, 0))
+        label(line, 'Due', size=9, muted=True).pack(side='left')
+        when = tk.Entry(line, textvariable=self.edit_due, width=12, **field)
+        when.pack(side='left', fill='x', expand=True, padx=(6, 0), ipady=3)
+        buttons = tk.Frame(box, bg='#f4eff9')
+        buttons.pack(fill='x', pady=(6, 0))
+        small = dict(relief='flat', bd=0, padx=10, pady=4, cursor='hand2', font=(FONT, 9), highlightthickness=0)
+        tk.Button(buttons, text='Save', command=self.save_edit, bg=PURPLE, fg='white', activebackground='#655080',
+                  activeforeground='white', **small).pack(side='left')
+        tk.Button(buttons, text='Cancel', command=self.cancel_edit, bg='#eee7f6', fg=INK, activebackground='#e1d6ed',
+                  **small).pack(side='left', padx=(6, 0))
+        label(box, 'For example Friday, tomorrow, 15 Dec. Leave empty for no deadline.', size=8, muted=True,
+              wraplength=self.width - pixels(self, 30), justify='left').pack(anchor='w', pady=(4, 0))
+        for widget in (words, when):
+            widget.bind('<Return>', lambda _: (self.save_edit(), 'break')[1])
+            widget.bind('<Escape>', lambda _: (self.cancel_edit(), 'break')[1])
+            if self.on_type:
+                widget.bind('<Button-1>', lambda _, w=widget: self.after(1, lambda: self.on_type(w)), add='+')
+        self.edit_entry = words
+        if not self.on_type:
+            words.focus_set()
+            words.icursor('end')
+
+    def cancel_edit(self):
+        self.editing = None
+        self.refresh()
+
+    def save_edit(self):
+        from .assistant import find_date
+        todo_id = self.editing
+        typed = self.edit_due.get().strip()
+        due = None
+        if typed:
+            try:
+                due = date.fromisoformat(typed)
+            except ValueError:
+                due, _ = find_date(typed)
+            if due is None:
+                self.message.set('I could not read that date. Try Friday, tomorrow, 15 Dec or 2026-12-15.')
+                return
+        if self.guarded(lambda: self.app.store.update_todo(todo_id, self.edit_text.get(), due)):
+            self.editing = None
+            self.app.todos_changed()
+
     def tick(self, todo_id, done):
         self.message.set('')
         if self.guarded(lambda: self.app.store.set_todo_done(todo_id, done)):
@@ -273,7 +350,9 @@ class TodoList(tk.Frame):
         if not self.new_task.get().strip():
             self.message.set('Write the task first.')
             return
-        if self.guarded(lambda: self.app.store.add_todo(self.new_task.get())):
+        from .assistant import find_date
+        due, _ = find_date(self.new_task.get())                 # "Submit the report by Friday" gets a deadline
+        if self.guarded(lambda: self.app.store.add_todo(self.new_task.get(), due=due)):
             self.new_task.set('')
             self.app.todos_changed()
 
@@ -573,6 +652,8 @@ class App:
         self.weekly = None
         self.friends = None
         self.friends_window = None
+        self.ask_window = None
+        self.questions = []            # questions asked in the quick update box, shown again in Ask MOODI
         self.update_info = None        # a newer MOODI on GitHub: {'version', 'notes'}
         self.updating = False
         self.update_timer = None
@@ -620,6 +701,7 @@ class App:
         button(body,'Write an idea / progress',lambda:self.open_checkin(focus_idea=True)).pack(fill='x',pady=4)
         button(body,'To-do list',self.open_todos).pack(fill='x',pady=4)
         button(body,'Weekly report',self.open_weekly).pack(fill='x',pady=4)
+        button(body,'Ask MOODI',self.open_ask).pack(fill='x',pady=4)
         button(body,'Friends',self.open_friends).pack(fill='x',pady=4)
         button(body,'My day & illustrated report',self.open_journal).pack(fill='x',pady=4)
         button(body,'Settings',self.open_settings).pack(fill='x',pady=4)
@@ -682,8 +764,44 @@ class App:
                 self.companion.ask()
             elif self.companion.visit_due():
                 self.companion.visit()
+        if not self.settings['paused']:
+            self.check_deadlines(now)
         self.update_next_text()
         self.tick_id = self.root.after(1000,self.tick)
+
+    def check_deadlines(self, now):
+        """Deadlines, like a personal assistant: the first visit of the day lists what is due in
+        the next three days (and anything overdue); on the due day MOODI reminds again after 15:00."""
+        if self.companion.state in ('entering', 'exiting') or now.hour < 6:
+            return
+        today = now.date()
+        try:
+            if self.settings['last_deadline_day'] != today.isoformat():
+                self.store.save_settings({'last_deadline_day': today.isoformat()})
+                self.settings = self.store.settings()
+                self.companion.remind_deadlines(self.store.deadlines(today, 3))
+            elif now.hour >= 15 and self.settings['last_due_nudge_day'] != today.isoformat():
+                self.store.save_settings({'last_due_nudge_day': today.isoformat()})
+                self.settings = self.store.settings()
+                due_today = [t for t in self.store.deadlines(today, 0) if t['due'] == today.isoformat()]
+                self.companion.remind_deadlines(due_today, afternoon=True)
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+
+    def open_ask(self):
+        if self.closed:
+            return
+        if self.ask_window and self.ask_window.window.winfo_exists():
+            self.ask_window.window.deiconify()
+            self.ask_window.window.lift()
+            return
+        from .ask_ui import AskWindow
+        self.ask_window = AskWindow(self)
+
+    def remember_question(self, question, result):
+        self.questions = (self.questions + [(question, result)])[-20:]
+        if self.ask_window and self.ask_window.window.winfo_exists():
+            self.ask_window.show(question, result)
 
     def open_checkin(self, focus_idea=False):
         if self.closed:
