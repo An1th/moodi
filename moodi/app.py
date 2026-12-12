@@ -676,6 +676,7 @@ class App:
         self.paused_var = tk.BooleanVar(value=self.settings['paused'])
         self.visits_var = tk.BooleanVar(value=self.settings['surprise_visits'])
         self.kisses_var = tk.BooleanVar(value=self.settings['flying_kisses'])
+        self.play_var = tk.BooleanVar(value=self.settings['pointer_play'])
         self.stay_var = tk.BooleanVar(value=self.settings['stay_on_screen'])
         self.closed = False
         choose_font(root)
@@ -972,6 +973,16 @@ class App:
             self.companion.set_stay(self.settings['stay_on_screen'])
         except (sqlite3.Error, OSError, ValueError) as error:
             self.stay_var.set(self.settings['stay_on_screen'])
+            messagebox.showerror('Could not save settings', str(error), parent=self.root)
+
+    def toggle_pointer_play(self):
+        try:
+            self.store.save_settings({'pointer_play':self.play_var.get()})
+            self.settings = self.store.settings()
+            if not self.settings['pointer_play'] and self.companion.chasing:
+                self.companion.end_chase(False, quiet=True)
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.play_var.set(self.settings['pointer_play'])
             messagebox.showerror('Could not save settings', str(error), parent=self.root)
 
     def toggle_kisses(self):

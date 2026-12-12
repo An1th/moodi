@@ -33,6 +33,7 @@ DEFAULT_SETTINGS = {
     'surprise_visits': True,
     'stay_on_screen': True,
     'flying_kisses': True,        # a flying kiss with hearts every two hours (0.28)
+    'pointer_play': True,         # waves, giggles when tickled and plays catch with the pointer (0.29)
     'last_deadline_day': '',      # the day MOODI last listed the deadlines (first visit of the day)
     'last_due_nudge_day': '',     # the day of the afternoon reminder about what is due today
 }
@@ -59,7 +60,7 @@ def validate_settings(values: dict) -> dict:
         raise ValueError('Choose an interval from 5 to 240 minutes.')
     if not valid_clock(settings['summary_time']):
         raise ValueError('Use a 24-hour summary time such as 20:00.')
-    for name in ('paused', 'always_on_top', 'surprise_visits', 'stay_on_screen', 'flying_kisses'):
+    for name in ('paused', 'always_on_top', 'surprise_visits', 'stay_on_screen', 'flying_kisses', 'pointer_play'):
         if type(settings[name]) is not bool:
             raise ValueError(f'{name} must be true or false.')
     for name in ('last_summary_day', 'last_deadline_day', 'last_due_nudge_day'):

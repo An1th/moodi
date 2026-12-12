@@ -527,6 +527,19 @@ class Companion:
         self.rest_since=None           # when the current rest began
         self.rest_seconds=30           # a rest lasts at least this long (the pointer does not end it sooner)
         self.kiss_seconds=KISS_SECONDS
+        # Playing with the pointer like a little kid (0.29): tickles on the belly, and catch.
+        self.belly_since=None          # when the pointer came onto the belly
+        self.near_since=None           # when the pointer started lingering near MOODI
+        self.catch_after=1.5           # seconds of lingering before MOODI tries to catch it
+        self.game_rest=20              # seconds between two games of catch
+        self.chase_seconds=8           # MOODI gives up after this long
+        self.last_game=0
+        self.chasing=False
+        self.chase_home=None
+        self.chase_tries=0
+        self.chase_turn_dir=None
+        self.chase_last=0
+        self.go_home_after=False       # a game was cut short by a pop-up: walk home once it closes
         self.next_kiss=time.monotonic()+self.kiss_seconds
         self.pointer_far=True          # the pointer was far away (so its return earns a wave)
         self.last_wave=0
@@ -589,6 +602,8 @@ class Companion:
         self.menu.add_checkbutton(label='Pause automatic prompts',variable=app.paused_var,command=app.toggle_pause)
         self.menu.add_checkbutton(label='Drop by with kind words every 20 minutes',variable=app.visits_var,command=app.toggle_visits)
         self.menu.add_checkbutton(label='Flying kisses every 2 hours',variable=app.kisses_var,command=app.toggle_kisses)
+        self.menu.add_checkbutton(label='Play with the pointer (wave, tickles, catch)',variable=app.play_var,
+                                  command=app.toggle_pointer_play)
         self.menu.add_checkbutton(label='Stay on screen',variable=app.stay_var,command=app.toggle_stay)
         self.menu.add_command(label='Walk away for 10 minutes',command=self.hide_temporarily)
         self.menu.add_command(label='Return to bottom-left corner',command=self.reset_position)
@@ -1075,11 +1090,25 @@ class Companion:
         now=time.monotonic();distance=math.hypot(dx,dy)
         bubble_open=self.bubble is not None and not self.minimized
         busy=character.action is not None or character.walking
+        if self.chasing:return
         if character.resting:
             # A rest lasts a solid 30 seconds: the pointer passing by does not end it before then.
             settled=now-(self.rest_since or 0)>=self.rest_seconds
             if (self.wake_at and now>=self.wake_at) or (settled and distance<size*.6) or bubble_open:self.wake()
             self.pointer_far=distance>size*2.2
+            return
+        # Like a little kid (0.29): the pointer on its belly tickles.
+        playful=self.app.settings.get('pointer_play',True) and self.walk_duration_ms
+        rx=x-self.root.winfo_rootx();ry=y-self.root.winfo_rooty()
+        if playful and not bubble_open and .36*size<=rx<=.64*size and .58*size<=ry<=.82*size:
+            self.hover_since=None;self.near_since=None
+            if not character.walking and (character.action is None or character.action[0]!='tickle'):
+                if self.belly_since is None:self.belly_since=now
+                elif now-self.belly_since>.25 and character.action is None:character.play('tickle')
+            return
+        self.belly_since=None
+        if self.go_home_after and not busy and not bubble_open and self.chase_home is not None:
+            self.go_home_after=False;self.walk_home()
             return
         # The pointer resting on MOODI for a moment: a shy smile (now and then).
         if distance<size*.45 and not busy and not bubble_open and not character.current_face():
@@ -1092,11 +1121,23 @@ class Companion:
             self.pointer_far=self.pointer_far and distance>size*2.2
             return
         # The pointer comes back near MOODI after being away: a little wave hello.
-        if self.pointer_far and distance<size*1.1 and now-self.last_wave>60:
+        if self.pointer_far and distance<size*1.1 and now-self.last_wave>(12 if playful else 60):
             self.last_wave=now;self.pointer_far=False
-            if self.walk_duration_ms:character.play('wave',duration_ms=900)
+            if self.walk_duration_ms:
+                character.play('wave',duration_ms=900)
+                if playful:self.root.after(950,lambda:self.make_face('happy',2.5))
             return
         if distance>size*2.2:self.pointer_far=True
+        # The pointer lingering close by: MOODI tries to catch it.
+        top=self.root.winfo_rooty()
+        if (playful and size*.7<distance<size*2.5 and top-size*1.8<y<top+size*.85
+                and now-self.last_game>self.game_rest):
+            if self.near_since is None:self.near_since=now
+            elif now-self.near_since>=self.catch_after:
+                self.near_since=None;self.start_chase()
+                return
+        else:
+            self.near_since=None
         if now>=self.next_idle:
             self.next_idle=now+random.uniform(40,90)
             choice=random.choices(('rest','cloud','meditate','wave','hop','stretch','face'),
@@ -1109,6 +1150,132 @@ class Companion:
             elif choice=='wave':self.last_wave=now;character.play('wave',duration_ms=900)
             elif choice=='hop':character.play('hop')
             else:character.play('stretch')                      # a stretch, standing
+
+    # ---- catch the pointer (0.29) ---------------------------------------------------------
+    def start_chase(self):
+        """The pointer has been lingering close by: MOODI runs after it, turning round as it
+        changes direction, and leaps up to catch it."""
+        if self.chasing or self.state!='present' or self.app.closed:return
+        self.stop_routine();self.cancel_motion()
+        self.chasing=True
+        self.chase_started=self.chase_last=time.monotonic()
+        if not self.go_home_after or self.chase_home is None:self.chase_home=self.root.winfo_x()
+        self.go_home_after=False
+        self.chase_tries=0;self.chase_turn_dir=None
+        self.walk_y=self.ground_y()
+        self.character.show_face('excited',1.2)
+        self.character.play('hop',self.chase_step)          # "ready!"
+
+    def chase_interrupted(self):
+        return (self.app.closed or self.state!='present' or self.app.checkin is not None
+                or (self.bubble is not None and not self.minimized)
+                or any(m['kind'] in self.URGENT for m in self.mail))
+
+    def chase_step(self):
+        self.motion_timer=None
+        if not self.chasing:return
+        if self.chase_interrupted():
+            self.end_chase(False,quiet=True);return
+        ch=self.character;size=ch.size
+        now=time.monotonic();dt=min(.05,max(0,now-self.chase_last));self.chase_last=now
+        px,py=self.root.winfo_pointerxy()
+        x=self.root.winfo_x()
+        gone=(abs(px-(x+size/2))>size*7 or py<self.walk_y-size*2.2 or py>self.walk_y+size*1.1)
+        if gone or now-self.chase_started>self.chase_seconds:
+            self.end_chase(False);return
+        target=max(0,min(self.root.winfo_screenwidth()-size,round(px-size/2)))
+        dx=target-x
+        if abs(dx)<=size*.12:
+            if ch.walking:
+                # Under the pointer: turn round to face it, then leap.
+                ch.set_walking(False,ch.direction);self.chase_turn_dir=None
+                ch.play('turnback',lambda:self.chase_step() if self.chasing else None)
+                return
+            self.leap();return
+        direction=1 if dx>0 else -1
+        if ch.walking and direction!=ch.direction:
+            # The pointer went the other way: a full spin, back to the front and round to the other side.
+            ch.set_walking(False,ch.direction);self.chase_turn_dir=None
+            ch.play('turnback',lambda:self.chase_step() if self.chasing else None)
+            return
+        if not ch.walking:
+            if self.chase_turn_dir!=direction:
+                # Turn round first: the 3D turn from facing you to running sideways.
+                self.chase_turn_dir=direction
+                ch.set_walking(False,direction)
+                ch.play('turn',lambda:self.chase_step() if self.chasing else None)
+                return
+            ch.set_walking(True,direction,run=True)
+        speed=size*3.2/math.sqrt(ch.walk_speed())
+        nx=round(x+direction*min(abs(dx),max(1,speed*dt)))
+        self.root.geometry(f'+{nx}+{self.walk_y}')
+        ch.advance(nx-x)
+        self.motion_timer=self.root.after(16,self.chase_step)
+
+    def leap(self):
+        """Jump up towards the pointer with both arms, hands closing at the top."""
+        ch=self.character;size=ch.size
+        self.chase_turn_dir=None
+        self.chase_tries+=1
+        px,py=self.root.winfo_pointerxy()
+        x0=self.root.winfo_x();y0=self.walk_y
+        rise=max(size*.1,min(size*1.5,y0-(py-size*.28)))
+        if rise>size*.3:
+            ch.shadow=False;ch.frame_key=None            # off the ground: the shadow stays behind
+        duration=ACTION_MS['catch']/1000
+        started=time.monotonic();caught=[False]
+        ch.play('catch')
+        def fly():
+            self.motion_timer=None
+            if not self.chasing:return
+            u=min(1,(time.monotonic()-started)/duration)
+            h=rise*math.sin(math.pi*min(1,max(0,(u-.22)/.66)))
+            y=round(y0-h)
+            self.root.geometry(f'+{x0}+{y}')
+            if not caught[0] and .45<=u<=.8:
+                qx,qy=self.root.winfo_pointerxy()
+                if abs(qx-(x0+size/2))<size*.4 and abs(qy-(y+size*.28))<size*.42:caught[0]=True
+            if u<1:
+                self.motion_timer=self.root.after(16,fly);return
+            self.root.geometry(f'+{x0}+{y0}')
+            ch.shadow=True;ch.frame_key=None
+            if caught[0]:self.end_chase(True)
+            elif self.chase_tries>=3:self.end_chase(False)
+            else:self.chase_step()
+        fly()
+
+    def end_chase(self,caught,quiet=False):
+        """The game is over: a happy hug (caught), a shrug (missed), then back home."""
+        if not self.chasing:return
+        self.chasing=False
+        if self.motion_timer:
+            self.root.after_cancel(self.motion_timer);self.motion_timer=None
+        ch=self.character
+        ch.set_walking(False,ch.direction)
+        ch.shadow=True;ch.frame_key=None
+        self.walk_y=self.ground_y()
+        self.root.geometry(f'+{self.root.winfo_x()}+{self.walk_y}')
+        self.last_game=time.monotonic()
+        if quiet:
+            self.go_home_after=True                      # once the pop-up (or reminder) is done
+            ch.draw();return
+        if caught:
+            self.send_hearts(5)
+            self.gesture('caught',self.walk_home)
+        else:
+            self.gesture('miss',self.walk_home)
+
+    def walk_home(self):
+        """Back to where MOODI was before the game."""
+        home=self.chase_home
+        if home is None or self.app.closed or self.state!='present':return
+        if abs(self.root.winfo_x()-home)<4:
+            self.chase_home=None;return
+        def arrived():
+            self.chase_home=None
+            self.gesture('turnback',lambda:None)
+        self.character.set_walking(False,-1 if home<self.root.winfo_x() else 1)
+        self.gesture('turn',lambda:self.walk_to(home,arrived))
 
     def kiss_tick(self):
         """Every two hours, a flying kiss with hearts. It waits for a free moment: never in the
@@ -1169,7 +1336,7 @@ class Companion:
 
     def mail_free(self):
         return (not self.app.closed and self.hidden_timer is None and self.app.checkin is None
-                and self.bubble is None and not self.visiting and not self.character.walking
+                and self.bubble is None and not self.visiting and not self.character.walking and not self.chasing
                 and (self.state=='away' or (self.state=='present' and self.stay)))
 
     def deliver_mail(self):
@@ -1243,6 +1410,7 @@ class Companion:
         """A reminder at a set time: before other news (after earlier reminders), and MOODI makes room for it."""
         place=next((i for i,m in enumerate(self.mail) if m['kind'] not in self.URGENT),len(self.mail))
         self.mail.insert(place,item)
+        if self.chasing:self.end_chase(False,quiet=True)   # a game of catch can wait
         if self.hidden_timer:
             # "Walk away for 10 minutes" waits for nothing that has a time.
             self.root.after_cancel(self.hidden_timer);self.hidden_timer=None
