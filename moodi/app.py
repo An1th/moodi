@@ -221,7 +221,7 @@ class TodoList(tk.Frame):
         if not tasks:
             label(self.rows, 'Nothing on the list yet.\nAdd your first task below.', muted=True, size=9,
                   justify='left').pack(anchor='w', pady=6)
-        from .assistant import describe_due
+        from .assistant import describe_due, is_overdue
         today = datetime.now().astimezone().date()
         for task in shown:
             if task['id'] == self.editing:
@@ -232,8 +232,10 @@ class TodoList(tk.Frame):
             ticked = tk.BooleanVar(value=task['done'])
             self.vars.append(ticked)
             due = task.get('due')
-            late = due and not task['done'] and date.fromisoformat(due) < today
-            text = task['text'] + (f"\n    due {describe_due(due, today)}" if due and not task['done'] else '')
+            late = due and not task['done'] and is_overdue(due)
+            status = task.get('status') if not task['done'] else None
+            text = task['text'] + (f"\n    due {describe_due(due)}" + (f' · {status}' if status else '')
+                                   if due and not task['done'] else '')
             tk.Checkbutton(row, text=text, variable=ticked, anchor='w', justify='left',
                            wraplength=self.width - pixels(self, 84 if self.full else 66), bg=CARD, activebackground=CARD,
                            selectcolor='#ffffff', fg=MUTED if task['done'] else '#b4474f' if late else INK,
@@ -285,12 +287,14 @@ class TodoList(tk.Frame):
         self.refresh()
 
     def edit_row(self, task):
-        from .assistant import describe_due
+        from .assistant import parse_due, fmt_clock
         box = tk.Frame(self.rows, bg='#f4eff9', padx=6, pady=6)
         box.pack(fill='x', pady=3)
         self.edit_text = tk.StringVar(value=task['text'])
         due = task.get('due')
-        self.edit_due = tk.StringVar(value=date.fromisoformat(due).strftime('%d %b %Y').lstrip('0') if due else '')
+        day, clock = parse_due(due)
+        self.edit_due = tk.StringVar(value=(day.strftime('%d %b %Y').lstrip('0') + (f' {fmt_clock(clock)}' if clock else ''))
+                                     if day else '')
         field = dict(font=(FONT, 10), bg='#ffffff', fg=INK, relief='flat', insertbackground=INK, highlightthickness=1,
                      highlightbackground='#d9cde8', highlightcolor=PURPLE)
         words = tk.Entry(box, textvariable=self.edit_text, **field)
@@ -298,7 +302,7 @@ class TodoList(tk.Frame):
         line = tk.Frame(box, bg='#f4eff9')
         line.pack(fill='x', pady=(5, 0))
         label(line, 'Due', size=9, muted=True).pack(side='left')
-        when = tk.Entry(line, textvariable=self.edit_due, width=12, **field)
+        when = tk.Entry(line, textvariable=self.edit_due, width=16, **field)
         when.pack(side='left', fill='x', expand=True, padx=(6, 0), ipady=3)
         buttons = tk.Frame(box, bg='#f4eff9')
         buttons.pack(fill='x', pady=(6, 0))
@@ -307,7 +311,7 @@ class TodoList(tk.Frame):
                   activeforeground='white', **small).pack(side='left')
         tk.Button(buttons, text='Cancel', command=self.cancel_edit, bg='#eee7f6', fg=INK, activebackground='#e1d6ed',
                   **small).pack(side='left', padx=(6, 0))
-        label(box, 'For example Friday, tomorrow, 15 Dec. Leave empty for no deadline.', size=8, muted=True,
+        label(box, 'For example Friday, tomorrow at 5 pm, 15 Dec 10:30 am. Leave empty for no deadline.', size=8, muted=True,
               wraplength=self.width - pixels(self, 30), justify='left').pack(anchor='w', pady=(4, 0))
         for widget in (words, when):
             widget.bind('<Return>', lambda _: (self.save_edit(), 'break')[1])
@@ -324,7 +328,7 @@ class TodoList(tk.Frame):
         self.refresh()
 
     def save_edit(self):
-        from .assistant import find_date
+        from .assistant import find_due
         todo_id = self.editing
         typed = self.edit_due.get().strip()
         due = None
@@ -332,9 +336,9 @@ class TodoList(tk.Frame):
             try:
                 due = date.fromisoformat(typed)
             except ValueError:
-                due, _ = find_date(typed)
+                due, _ = find_due(typed)
             if due is None:
-                self.message.set('I could not read that date. Try Friday, tomorrow, 15 Dec or 2026-12-15.')
+                self.message.set('I could not read that date. Try Friday, tomorrow at 5 pm, 15 Dec or 2026-12-15.')
                 return
         if self.guarded(lambda: self.app.store.update_todo(todo_id, self.edit_text.get(), due)):
             self.editing = None
@@ -350,8 +354,8 @@ class TodoList(tk.Frame):
         if not self.new_task.get().strip():
             self.message.set('Write the task first.')
             return
-        from .assistant import find_date
-        due, _ = find_date(self.new_task.get())                 # "Submit the report by Friday" gets a deadline
+        from .assistant import find_due
+        due, _ = find_due(self.new_task.get())                  # "Submit the report by Friday at 5 pm" gets a deadline
         if self.guarded(lambda: self.app.store.add_todo(self.new_task.get(), due=due)):
             self.new_task.set('')
             self.app.todos_changed()
@@ -766,6 +770,7 @@ class App:
                 self.companion.visit()
         if not self.settings['paused']:
             self.check_deadlines(now)
+        self.check_due_soon(now)                         # a deadline with a time: reminded even when paused
         self.update_next_text()
         self.tick_id = self.root.after(1000,self.tick)
 
@@ -783,10 +788,29 @@ class App:
             elif now.hour >= 15 and self.settings['last_due_nudge_day'] != today.isoformat():
                 self.store.save_settings({'last_due_nudge_day': today.isoformat()})
                 self.settings = self.store.settings()
+                # Tasks with a time have their own reminder an hour before.
                 due_today = [t for t in self.store.deadlines(today, 0) if t['due'] == today.isoformat()]
                 self.companion.remind_deadlines(due_today, afternoon=True)
         except (sqlite3.Error, OSError, ValueError):
             pass
+
+    def check_due_soon(self, now):
+        """An hour before a deadline with a time, MOODI walks up and asks how it is going."""
+        if self.closed or self.companion.state in ('entering', 'exiting'):
+            return
+        try:
+            for task in self.store.due_soon(now):
+                self.store.mark_reminded(task['id'])
+                self.companion.remind_soon(task, now)
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+
+    def edit_todo(self, todo_id):
+        """Open the full to-do list with one task ready to edit (for "Move the deadline")."""
+        self.open_todos()
+        views = [view for view in self.todo_views if view.winfo_exists() and view.full]
+        if views and todo_id is not None and any(t['id'] == todo_id for t in self.store.todos()):
+            views[-1].start_edit(todo_id)
 
     def open_ask(self):
         if self.closed:

@@ -117,6 +117,13 @@ class Store:
         if 'due' not in {row[1] for row in self.db.execute('PRAGMA table_info(todos)')}:
             with self.db:
                 self.db.execute('ALTER TABLE todos ADD COLUMN due TEXT')
+        # A deadline can have a time (0.26): '2026-12-12T12:00'. MOODI then reminds an hour
+        # before (reminded_at) and keeps how the user said it was going (status).
+        columns = {row[1] for row in self.db.execute('PRAGMA table_info(todos)')}
+        for name in ('reminded_at', 'status'):
+            if name not in columns:
+                with self.db:
+                    self.db.execute(f'ALTER TABLE todos ADD COLUMN {name} TEXT')
         if sys.platform != 'win32':
             self.path.chmod(0o600)
 
@@ -189,13 +196,19 @@ class Store:
 
     @staticmethod
     def _due(due):
+        """A deadline as stored: '2026-12-12' for a day, '2026-12-12T12:00' for a day and a time."""
         if due in (None, ''):
             return None
         if isinstance(due, datetime):
-            due = due.date()
+            if due.tzinfo is not None:
+                due = due.astimezone().replace(tzinfo=None)
+            return due.strftime('%Y-%m-%dT%H:%M')
         if isinstance(due, date):
             return due.isoformat()
-        return date.fromisoformat(str(due)).isoformat()
+        text = str(due).strip()
+        if 'T' in text or ' ' in text:
+            return Store._due(datetime.fromisoformat(text.replace(' ', 'T')))
+        return date.fromisoformat(text).isoformat()
 
     def add_todo(self, text: str, when: datetime | None = None, due=None) -> int:
         text = self._task_text(text)
@@ -208,7 +221,10 @@ class Store:
         """Change a task's words and its deadline (None or '' takes the deadline away)."""
         text = self._task_text(text)
         with self.db:
-            changed = self.db.execute('UPDATE todos SET text=?, due=? WHERE id=?', (text, self._due(due), todo_id)).rowcount
+            due = self._due(due)
+            # A new deadline gets its own reminder.
+            self.db.execute('UPDATE todos SET reminded_at=NULL, status=NULL WHERE id=? AND due IS NOT ?', (todo_id, due))
+            changed = self.db.execute('UPDATE todos SET text=?, due=? WHERE id=?', (text, due, todo_id)).rowcount
         if not changed:
             raise ValueError('That task is no longer on the list.')
 
@@ -217,7 +233,50 @@ class Store:
         today = today or datetime.now().astimezone().date()
         last = (today + timedelta(days=days)).isoformat()
         return [dict(r, done=False) for r in self.db.execute(
-            'SELECT * FROM todos WHERE done_at IS NULL AND due IS NOT NULL AND due<=? ORDER BY due,id', (last,))]
+            'SELECT * FROM todos WHERE done_at IS NULL AND due IS NOT NULL AND substr(due,1,10)<=? ORDER BY due,id', (last,))]
+
+    @staticmethod
+    def remind_time(task, before_minutes: int = 60):
+        """When MOODI should check in about a task with a time: an hour before it is due.
+
+        A task written down less than an hour before its deadline is checked on halfway
+        there; with less than ten minutes to go there is no reminder at all."""
+        due = task.get('due') or ''
+        if 'T' not in due:
+            return None
+        due = datetime.fromisoformat(due)
+        created = datetime.fromisoformat(task['created_at']).astimezone().replace(tzinfo=None)
+        moment = due - timedelta(minutes=before_minutes)
+        if created > moment:
+            if due - created < timedelta(minutes=10):
+                return None
+            moment = created + (due - created) / 2
+        return moment
+
+    def due_soon(self, now: datetime | None = None, before_minutes: int = 60) -> list[dict]:
+        """Open tasks with a time whose reminder is due now and not yet given (their deadline still ahead)."""
+        now = (now or datetime.now().astimezone()).astimezone().replace(tzinfo=None) if (now is None or now.tzinfo) \
+            else now
+        found = []
+        for row in self.db.execute("SELECT * FROM todos WHERE done_at IS NULL AND reminded_at IS NULL AND due LIKE '%T%' "
+                                   "ORDER BY due,id"):
+            task = dict(row, done=False)
+            moment = self.remind_time(task, before_minutes)
+            if moment and moment <= now < datetime.fromisoformat(task['due']):
+                found.append(task)
+        return found
+
+    def mark_reminded(self, todo_id: int, when: datetime | None = None):
+        with self.db:
+            self.db.execute('UPDATE todos SET reminded_at=? WHERE id=?',
+                            ((when or datetime.now().astimezone()).isoformat(), todo_id))
+
+    def set_todo_status(self, todo_id: int, status: str | None):
+        """How the user said a task is going ('on track', 'running behind'), shown under it in the list."""
+        if status is not None and (not isinstance(status, str) or len(status) > 40):
+            raise ValueError('Keep the status short.')
+        with self.db:
+            self.db.execute('UPDATE todos SET status=? WHERE id=?', (status, todo_id))
 
     def set_todo_done(self, todo_id: int, done: bool = True, when: datetime | None = None):
         stamp = (when or datetime.now().astimezone()).isoformat() if done else None

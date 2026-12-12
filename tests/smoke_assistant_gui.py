@@ -66,7 +66,7 @@ def main():
             assert panel.editing is not None and panel.edit_entry.winfo_viewable()
             panel.edit_entry.event_generate('<Button-1>',x=3,y=3);settle()
             assert c.bubble_typing,'Clicking the edit box in the bubble must ask for the keyboard'
-            panel.edit_due.set('Friday');panel.save_edit();settle()
+            panel.edit_due.set('today');panel.save_edit();settle()
             assert panel.editing is None
             # 3. A quick update without "Add more": MOODI files each sentence where it belongs.
             c.dismiss();settle();c.ask();settle()

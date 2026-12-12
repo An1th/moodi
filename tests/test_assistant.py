@@ -1,6 +1,6 @@
 """MOODI as a personal assistant: deadlines from plain words, sorting a quick update,
 editing tasks, and answering "Did I tell you...?" from the journal."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 import sqlite3
 import sys
@@ -65,7 +65,7 @@ class SortTests(unittest.TestCase):
                           ('Submitted the proposal!','progress'),('I wrote the introduction','progress'),
                           ('progress: ran the retrieval code','progress'),('What if we measured it twice','idea'),
                           ('idea: a demo with real spectra','idea'),('Maybe we could split the class in two','idea'),
-                          ('feeling a bit lost today','note'),('The referee report was harsh','note')]:
+                          ('feeling a bit lost today','note'),("I shouldn't have a distraction",'note'),("We mustn't panic",'note'),('The referee report was harsh','note')]:
             self.assertEqual(a.classify(text),kind,text)
 
     def test_labels_and_lists(self):
@@ -145,3 +145,101 @@ class StoreAndAnswerTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+
+class TimeTests(unittest.TestCase):
+    """Deadlines with a time (0.26): "today at 12:00 pm", "by 5pm", "in 2 hours"."""
+    NOW=datetime(2026,12,12,9,40)
+
+    def due(self,text):
+        return a.find_due(text,self.NOW)[0]
+
+    def test_times(self):
+        D=lambda h,m=0,day=12:datetime(2026,12,day,h,m)
+        self.assertEqual(self.due('I have a deadline today at 12:00 pm'),D(12))
+        self.assertEqual(self.due('Submit the poster by 5pm'),D(17))
+        self.assertEqual(self.due('Report due at 12.30 tomorrow'),D(12,30,13))
+        self.assertEqual(self.due('Call Ana at 4'),D(16))
+        self.assertEqual(self.due('Meeting at 10 tomorrow'),D(10,0,13))
+        self.assertEqual(self.due('Send the slides in 2 hours'),D(11,40))
+        self.assertEqual(self.due('in half an hour'),D(10,10))
+        self.assertEqual(self.due('Hand in the form by noon'),D(12))
+        self.assertEqual(self.due('Deadline at 8:15 am'),D(8,15,13),'a time already past today means tomorrow')
+        self.assertEqual(self.due('Talk at 7:30 in the evening'),D(19,30))
+        self.assertEqual(self.due('Abstract by 23:59 on Monday'),D(23,59,14))
+        self.assertEqual(self.due('By 9 Friday'),D(9,0,18))
+        self.assertEqual(self.due('12 am tomorrow'),D(0,0,13))
+        self.assertEqual(self.due('Pay rent by 15 Dec'),date(2026,12,15),'no time: the whole day')
+        self.assertEqual(self.due('Submit by 12.10.2026'),date(2026,10,12),'a date with dots is not 12 o\'clock')
+        self.assertEqual(self.due('Read 12 pages by Monday'),date(2026,12,14))
+        self.assertIsNone(self.due('Finished 3.5 pages'))
+
+    def test_sorting_keeps_the_time(self):
+        r=a.sort_update('I have a deadline today at 12:00 pm. Lunch with Ana at 1. Feeling tired at 4.',now=self.NOW)
+        self.assertEqual(r['tasks'],[('Deadline today at 12:00 pm',datetime(2026,12,12,12)),
+                                     ('Lunch with Ana at 1',datetime(2026,12,12,13))])
+        self.assertEqual(r['note'],'Feeling tired at 4.')
+        self.assertIn('due today at 12:00 pm',a.sorted_summary(r,date(2026,12,12)))
+
+    def test_describe_and_overdue(self):
+        now=self.NOW
+        self.assertEqual(a.describe_due('2026-12-12T12:00',now=now),'today at 12:00 pm')
+        self.assertEqual(a.describe_due('2026-12-12T09:00',now=now),'overdue since 9:00 am')
+        self.assertEqual(a.describe_due('2026-12-13T17:30',now=now),'tomorrow at 5:30 pm')
+        self.assertEqual(a.describe_due('2026-12-15T00:05',now=now),'Tuesday at 12:05 am')
+        self.assertTrue(a.is_overdue('2026-12-12T09:00',now) and not a.is_overdue('2026-12-12',now))
+        self.assertEqual(a.parse_due('2026-12-12T12:00'),(date(2026,12,12),time(12,0)))
+        self.assertEqual(a.due_datetime('2026-12-12'),datetime(2026,12,12,23,59))
+
+
+class HourReminderStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.store=Store(Path(self.tmp.name))
+    def tearDown(self):
+        self.store.close();self.tmp.cleanup()
+
+    def at(self,h,m=0):
+        return datetime(2026,12,12,h,m)
+
+    def soon(self,h,m=0):
+        return [t['text'] for t in self.store.due_soon(self.at(h,m))]
+
+    def test_an_hour_before(self):
+        nine=self.at(9).astimezone()
+        self.store.add_todo('Deadline',when=nine,due=self.at(12))
+        self.store.add_todo('Whole day',when=nine,due=date(2026,12,12))
+        self.assertEqual(self.store.todos()[0]['due'],'2026-12-12T12:00')
+        self.assertEqual(self.soon(10,59),[])
+        self.assertEqual(self.soon(11),['Deadline'])
+        self.assertEqual(self.soon(11,45),['Deadline'],'still due while not yet reminded (MOODI was closed)')
+        self.assertEqual(self.soon(12,1),[],'no reminder once the deadline has passed')
+        self.store.mark_reminded(self.store.todos()[0]['id'],self.at(11).astimezone())
+        self.assertEqual(self.soon(11,5),[],'only once')
+
+    def test_written_late_and_moved(self):
+        late=self.store.add_todo('Quick one',when=self.at(10,40).astimezone(),due='2026-12-12T11:20')
+        rush=self.store.add_todo('Too close',when=self.at(11,15).astimezone(),due='2026-12-12T11:20')
+        self.assertEqual(self.soon(10,59),[]);self.assertEqual(self.soon(11),['Quick one'],'halfway when less than an hour')
+        self.assertEqual(self.soon(11,16),['Quick one'],'no reminder with under ten minutes to go')
+        self.store.mark_reminded(late);self.store.set_todo_status(late,'on track')
+        self.store.update_todo(late,'Quick one','2026-12-12T15:00')
+        task=[t for t in self.store.todos() if t['id']==late][0]
+        self.assertEqual((task['reminded_at'],task['status']),(None,None),'a new deadline gets a new reminder')
+        self.assertEqual(self.soon(14),['Quick one'])
+        self.store.update_todo(late,'Quick one again','2026-12-12T15:00')
+        self.store.mark_reminded(late)
+        self.store.update_todo(late,'Same deadline, new words','2026-12-12T15:00')
+        self.assertEqual(self.soon(14,30),[],'changing only the words keeps the reminder done')
+        self.assertEqual([t['due'] for t in self.store.deadlines(date(2026,12,12),0)],['2026-12-12T11:20','2026-12-12T15:00'])
+        with self.assertRaises(ValueError):self.store.set_todo_status(rush,'x'*50)
+
+    def test_old_journal_gets_the_new_columns(self):
+        path=Path(self.tmp.name)/'old';path.mkdir()
+        db=sqlite3.connect(path/'journal.sqlite3')
+        db.executescript('CREATE TABLE todos (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT, due TEXT);'
+                         "INSERT INTO todos(text,created_at,due) VALUES ('Old task','2026-11-01T09:00:00+00:00','2026-12-20');")
+        db.commit();db.close()
+        old=Store(path)
+        task=old.todos()[0]
+        self.assertEqual((task['text'],task['due'],task['reminded_at'],task['status']),('Old task','2026-12-20',None,None))
+        old.close()

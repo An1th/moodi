@@ -5,7 +5,7 @@ about what you told MOODI. Everything runs on this computer; nothing is sent any
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 WEEKDAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
 WEEKDAY_SHORT = {name[:3]: i for i, name in enumerate(WEEKDAYS)}
@@ -107,27 +107,150 @@ def find_date(text, today=None):
     return candidates[0][1], candidates[0][2]
 
 
-def describe_due(when, today=None):
-    """'today', 'tomorrow', 'Friday', '15 Dec' or 'overdue since 9 Dec' for a deadline."""
-    if when is None:
+# ---- times: "at 12:00 pm", "by 5pm", "noon", "in 2 hours" ---------------------------------------
+_AMPM = r'(a\.?\s?m\.?|p\.?\s?m\.?)(?![a-z])'
+_TIME_WORDS = r'(at|by|before|until|till|around|from|for|due|deadline)'
+
+
+def _clock(hour, minute, ampm, low, end):
+    """An hour and minute as a time of day, reading am/pm or the words around it."""
+    if minute > 59 or hour > 24:
+        return None
+    if ampm:
+        pm = ampm.startswith('p')
+        if hour > 12 or hour == 0:
+            return None
+        hour = hour % 12 + (12 if pm else 0)
+    elif hour < 12:
+        after = low[end:end + 25]
+        if re.match(r'\s*(in the\s+)?(evening|afternoon|tonight)', after) or re.search(r'\b(tonight|this evening|this afternoon)\b', low):
+            hour += 12
+        elif re.match(r'\s*(in the\s+)?morning', after) or re.search(r'\bthis morning\b', low):
+            pass
+        elif 1 <= hour <= 7:
+            hour += 12                                              # "at 5" is five in the afternoon
+    if hour == 24:
+        hour, minute = 23, 59
+    return time(hour, minute)
+
+
+def find_time(text, now=None):
+    """The time of day in a sentence: (time, words) or (timedelta, words) for "in 2 hours", or (None, '')."""
+    low = text.lower()
+    found = []
+    for m in re.finditer(r'\b(\d{1,2})([:.])(\d{2})\s*' + '(?:' + _AMPM + ')?', low):
+        if m.group(2) == '.' and not m.group(4) and not re.search(r'\b' + _TIME_WORDS + r'\s*$', low[:m.start()]):
+            continue                                                # 12.30 needs "at" or pm to be a time
+        if low[m.end():m.end() + 1] in ('/', '.') and low[m.end() + 1:m.end() + 2].isdigit():
+            continue                                                # 12.10.2026 is a date
+        when = _clock(int(m.group(1)), int(m.group(3)), m.group(4), low, m.end())
+        if when:
+            found.append((m.start(), when, m.group(0).strip()))
+    for m in re.finditer(r'\b(\d{1,2})\s*' + _AMPM, low):
+        when = _clock(int(m.group(1)), 0, m.group(2), low, m.end())
+        if when:
+            found.append((m.start(), when, m.group(0).strip()))
+    for m in re.finditer(r'\b(noon|midday|midnight)\b', low):
+        found.append((m.start(), time(12, 0) if m.group(1) != 'midnight' else time(23, 59), m.group(0)))
+    for m in re.finditer(r"\b" + _TIME_WORDS + r"\s+(\d{1,2})(\s*o'?clock)?(?=\s*($|[,.!?;)](?!\d)|(today|tomorrow|tonight|this|next|on|and|then|so|or|in the|please|mon|tue|wed|thu|fri|sat|sun)))", low):
+        if not any(m.start() <= start <= m.end() for start, _, _ in found):
+            when = _clock(int(m.group(2)), 0, None, low, m.end())
+            if when:
+                found.append((m.start(2), when, m.group(0).strip()))
+    for m in re.finditer(r'\bin\s+(half an? hour|(\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s*'
+                         r'(hours?|hrs?|h|minutes?|mins?)\b)', low):
+        if m.group(1).startswith('half'):
+            delta = timedelta(minutes=30)
+        else:
+            n = m.group(2)
+            n = int(n) if n.isdigit() else NUMBER_WORDS[n]
+            delta = timedelta(hours=n) if m.group(3).startswith('h') else timedelta(minutes=n)
+        found.append((m.start(), delta, m.group(0)))
+    if not found:
+        return None, ''
+    found.sort(key=lambda item: item[0])
+    return found[0][1], found[0][2]
+
+
+def find_due(text, now=None):
+    """A deadline with its time if one is given: a date, a datetime (local, no zone) or None, and the words.
+
+    "Report today at 12:00 pm" gives today 12:00; "by 5pm" gives today 17:00 (tomorrow if
+    that has passed); "in 2 hours" counts from now; "Friday" stays a whole day."""
+    now = now or datetime.now().astimezone()
+    now = now.replace(tzinfo=None, second=0, microsecond=0)
+    day, day_words = find_date(text, now.date())
+    clock, clock_words = find_time(text, now)
+    if isinstance(clock, timedelta):
+        return now + clock, clock_words
+    if clock is not None:
+        if day is None:
+            day = now.date() if clock > now.time() else now.date() + timedelta(days=1)
+        return datetime.combine(day, clock), ' '.join(w for w in (day_words, clock_words) if w)
+    return day, day_words
+
+
+def parse_due(due):
+    """(date, time or None) from a stored deadline: '2026-12-12' or '2026-12-12T12:00'."""
+    if due in (None, ''):
+        return None, None
+    if isinstance(due, datetime):
+        return due.date(), due.time().replace(second=0, microsecond=0)
+    if isinstance(due, date):
+        return due, None
+    text = str(due)
+    if 'T' in text or ' ' in text.strip():
+        when = datetime.fromisoformat(text.replace(' ', 'T'))
+        return when.date(), when.time().replace(second=0, microsecond=0)
+    return date.fromisoformat(text), None
+
+
+def due_datetime(due):
+    """The moment a deadline falls: its time, or the end of its day."""
+    day, clock = parse_due(due)
+    if day is None:
+        return None
+    return datetime.combine(day, clock or time(23, 59))
+
+
+def is_overdue(due, now=None):
+    if not due:
+        return False
+    now = (now or datetime.now().astimezone()).replace(tzinfo=None)
+    day, clock = parse_due(due)
+    return datetime.combine(day, clock) < now if clock else day < now.date()
+
+
+def fmt_clock(clock):
+    return f'{clock.hour % 12 or 12}:{clock.minute:02d} {"pm" if clock.hour >= 12 else "am"}'
+
+
+def describe_due(when, today=None, now=None):
+    """'today', 'today at 12:00 pm', 'tomorrow', 'Friday', '15 Dec' or 'overdue since 9 Dec' for a deadline."""
+    if when in (None, ''):
         return ''
-    if isinstance(when, str):
-        when = date.fromisoformat(when)
-    today = today or datetime.now().astimezone().date()
-    days = (when - today).days
+    day, clock = parse_due(when)
+    real = (now or datetime.now().astimezone()).replace(tzinfo=None)
+    today = today or real.date()
+    if now is None and today != real.date():
+        real = datetime.combine(today, time(0, 0))                 # a chosen "today" (tests, reports)
+    at = f' at {fmt_clock(clock)}' if clock else ''
+    days = (day - today).days
     if days < 0:
-        return f'overdue since {when.day} {when.strftime("%b")}'
+        return f'overdue since {day.day} {day.strftime("%b")}'
     if days == 0:
-        return 'today'
+        if clock and datetime.combine(day, clock) < real:
+            return f'overdue since {fmt_clock(clock)}'
+        return 'today' + at
     if days == 1:
-        return 'tomorrow'
+        return 'tomorrow' + at
     if days < 7:
-        return when.strftime('%A')
-    return f'{when.day} {when.strftime("%b")}' + (f' {when.year}' if when.year != today.year else '')
+        return day.strftime('%A') + at
+    return f'{day.day} {day.strftime("%b")}' + (f' {day.year}' if day.year != today.year else '') + at
 
 
 # ---- sorting a quick update ----------------------------------------------------------------
-TASK_WORDS = (r"need to|needs to|have to|has to|got to|gotta|must|should|todo|to-do|to do:|remember to|don'?t forget|"
+TASK_WORDS = (r"need to|needs to|have to|has to|got to|gotta|must(?!n)|should(?!n)|todo|to-do|to do:|remember to|don'?t forget|"
               r"do not forget|remind me|deadline|due\b|submit|hand in|turn in|send|email|e-mail|call|phone|book|"
               r"buy|pay|prepare|schedule|register|apply|renew|return|reply to|write back|follow up|meet|meeting with|"
               r"appointment|finish|complete|review|print|upload|sign|fill in|fill out|pick up|collect|plan")
@@ -185,6 +308,8 @@ def classify(sentence):
     progress = re.search(PROGRESS_WORDS, low)
     task = re.search(r'\b(' + TASK_WORDS + r')', low) or re.match(TASK_START, low)
     when, _ = find_date(sentence)
+    if not when:
+        when = find_time(sentence)[0]
     if progress and not re.search(r"\b(need to|have to|must|should|remember to|don'?t forget|by\b|before\b|due\b|deadline)", low):
         if re.search(r'\b(i|we)\s+(have\s+)?(finished|completed|wrote|sent|submitted|fixed|did|drafted|reviewed|'
                      r'presented|uploaded|managed|started|worked|got)', low) or re.match(PROGRESS_WORDS, low) \
@@ -194,6 +319,9 @@ def classify(sentence):
         return 'task'
     if when and re.search(r'\b(by|before|due|until|till|deadline|on)\b', low):
         return 'task'
+    if find_time(sentence)[0] is not None and re.search(r'\b(at|by|before|until|till)\b', low) \
+            and not re.search(r"\b(feel|feeling|felt|was|were|am|i'm|tired|slept|woke)\b", low):
+        return 'task'                                               # "Talk at 7:30 pm", "Lunch with Ana at 1"
     if progress:
         return 'progress'
     return 'note'
@@ -204,6 +332,7 @@ def task_text(sentence):
     text = re.sub(r'^\s*(todo|to-do|to do|task|deadline|reminder)\s*[:\-]\s*', '', sentence, flags=re.I)
     text = re.sub(r"^\s*((i|we)\s+)?(really\s+)?(need|needs|have|has|got)\s+to\s+", '', text, flags=re.I)
     text = re.sub(r"^\s*(i|we)\s+(must|should)\s+", '', text, flags=re.I)
+    text = re.sub(r"^\s*(i|we)\s+(have|has|got|'ve got)\s+(a|an)\s+(?=(deadline|meeting|call|appointment|exam|class|presentation|talk|interview)\b)", '', text, flags=re.I)
     text = re.sub(r"^\s*(remember to|don'?t forget to|do not forget to|remind me to|must|should)\s+", '', text, flags=re.I)
     text = text.strip().rstrip('.!')
     return text[:1].upper() + text[1:] if text else sentence.strip()
@@ -213,12 +342,16 @@ def strip_label(sentence):
     return re.sub(r'^\s*(idea|ideas|progress|done|note|feeling)\s*[:\-]\s*', '', sentence, flags=re.I).strip()
 
 
-def sort_update(text, today=None):
+def sort_update(text, today=None, now=None):
     """Sort a quick update into the journal.
 
     Returns {'topic': str, 'note': str, 'idea': str, 'progress': str,
-             'tasks': [(task text, due date or None)], 'parts': [(kind, text)]}."""
-    today = today or datetime.now().astimezone().date()
+             'tasks': [(task text, due date or None)], 'parts': [(kind, text)]}.
+
+    With `today` only, deadlines are whole days; otherwise times count too ("at 12:00 pm")."""
+    if today is None:
+        now = now or datetime.now().astimezone()
+    today = today or now.date()
     text = (text or '').strip()
     result = {'topic': '', 'note': [], 'idea': [], 'progress': [], 'tasks': [], 'parts': []}
     if not text:
@@ -232,7 +365,7 @@ def sort_update(text, today=None):
     for sentence in split_sentences(text):
         kind = classify(sentence)
         if kind == 'task':
-            when, _ = find_date(sentence, today)
+            when, _ = find_due(sentence, now) if now else find_date(sentence, today)
             item = task_text(sentence)
             result['tasks'].append((item, when))
             result['parts'].append(('task', item))
@@ -354,7 +487,7 @@ def answer(store, question, today=None):
                     [t for t in open_tasks if any(w in stem_text(t['text']) for w in words)]
         else:
             horizon = 7 if 'week' in low else 1 if 'tomorrow' in low else 0 if re.search(r'\btoday\b', low) else 30
-            dated = [t for t in dated if (date.fromisoformat(t['due']) - today).days <= horizon]
+            dated = [t for t in dated if (parse_due(t['due'])[0] - today).days <= horizon]
         if not dated:
             return {'headline': 'Nothing with a deadline' + (' matches that.' if words else ' coming up.'),
                     'lines': ['Write a task with a date, like "Submit the report by Friday", and I will keep track of it.'],
