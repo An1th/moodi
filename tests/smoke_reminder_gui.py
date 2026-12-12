@@ -57,7 +57,8 @@ def main():
             assert r and r['todo_id']==form,'The soonest deadline comes first: '+repr(r)
             assert c.bubble is not None and c.waits_for_answer()
             text=' '.join(w.cget('text') for w in descendants(c.bubble) if isinstance(w,tk.Label))
-            assert 'Hand in the form: due at' in text and 'in 50 minutes' in text and 'How is it going?' in text,text
+            assert 'friendly reminder that "Hand in the form" is due at' in text and 'in 50 minutes' in text,text
+            assert 'How is it going?' in text and any(h in text for h in ('Hey there!','Hi!','Hey you!')),text
             for name in ('Done!','On track','Running behind'):
                 assert buttons(c.bubble,name),name
             b=c.bubble;b.update_idletasks()

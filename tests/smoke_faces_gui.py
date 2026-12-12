@@ -88,8 +88,14 @@ def main():
             # Choosing another rest while resting: gets up first, then sits down.
             play.invoke(play.index('Meditate'))
             until(lambda:ch.resting and ch.rest_kind=='meditate',what='from cloud to mat')
-            # The pointer coming close wakes MOODI, as with the old nap.
+            # A rest lasts a solid 30 seconds: the pointer passing by does not wake MOODI before then.
             pointer(size//2,size//2)
+            end=time.monotonic()+1.2
+            while time.monotonic()<end:root.update();time.sleep(.03)
+            assert ch.resting and ch.rest_kind=='meditate','The pointer must not end a rest in its first 30 seconds'
+            assert c.wake_at-c.rest_since>=30,'A rest is planned for 30 seconds or more'
+            # After that, the pointer coming close wakes MOODI, as with the old nap.
+            c.rest_since=time.monotonic()-31
             until(lambda:not ch.lying() and ch.action is None,what='wakes when the pointer comes close')
             pointer(size*4,-size*2)
             # 7. Idle life can rest in each of the three ways.

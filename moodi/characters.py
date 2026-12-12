@@ -82,7 +82,7 @@ STYLE = {
 }
 ACTION_MS = {'land': 420, 'wave': 1100, 'hop': 420, 'jump': 900, 'dance': 3600, 'love': 1500, 'turn': 320,
              'lie': 1100, 'getup': 900, 'cloudlie': 1700, 'cloudup': 1300, 'sitdown': 1100, 'standup': 900,
-             'stretch': 1000}
+             'stretch': 1000, 'kiss': 2200}
 BELLY_HANDS = ((8, -10), (8, -10))   # lying on its back (0.25): hands resting on the tummy
 # Ways to rest: the action that starts it and the one that ends it.
 REST_ACTIONS = {'lie': ('lie', 'getup'), 'cloud': ('cloudlie', 'cloudup'), 'meditate': ('sitdown', 'standup')}
@@ -336,6 +336,22 @@ def action_pose(P, name, u):
             k = 1 - ease((u-.82)/.18)
             a1, a2 = up(k)
             P.update(h1=a1, h2=a2, bob=0)
+    elif name == 'kiss':
+        # A flying kiss (0.28): a hand to the lips, a kiss blown out towards you, then the hand down.
+        P.update(look=0, droop=0, yawn=0, tilt=0, bob=0)
+        if u < .32:                                          # hand to the lips, eyes closing
+            k = ease(u/.32)
+            P.update(h2=(-6*k, -46*k), nod=2*k, sy=1 - .03*k)
+            P['face'] = 'kissing'
+        elif u < .62:                                        # and blown out, with a little lean
+            k = ease((u-.32)/.3)
+            P.update(h2=(-6 + 46*k, -46 + 2*k), tilt=-3*k, nod=2 - 5*k, jump=3*math.sin(k*math.pi)*e,
+                     spark=1 + int(u*10) % 3)
+            P['face'] = 'kissing' if k < .5 else 'in_love'
+        else:                                                # a happy face, the hand coming down
+            k = 1 - ease((u-.62)/.38)
+            P.update(h2=(40*k, -44*k), tilt=-3*k, nod=-3*k)
+            P['face'] = 'in_love'
     elif name == 'cloudlie':
         # A little cloud puffs up under MOODI, which lies down on it and floats up.
         c = ease(min(1, u/.35))
@@ -456,11 +472,12 @@ EXPRESSIONS = {
     'cheeky':      dict(eyes='wink',   brows='raised',     mouth='tongue', extras=('blush',), tilt=-5),
     'jealous':     dict(eyes='side',   brows='angry',      mouth='pout',   extras=('gloom',),
                         h1=(18, -11), h2=(-18, -11), tilt=4),
-    # used while resting
+    # used while resting, and for the flying kiss
+    'kissing':     dict(eyes='closed', brows='',           mouth='pout',   extras=('blush',)),
     'asleep':      dict(eyes='closed', brows='',           mouth='small',  extras=()),
     'meditate':    dict(eyes='closed', brows='',           mouth='small',  extras=('blush',)),
 }
-FACES = tuple(name for name in EXPRESSIONS if name not in ('asleep', 'meditate'))
+FACES = tuple(name for name in EXPRESSIONS if name not in ('asleep', 'meditate', 'kissing'))
 FACE_NAMES = {name: name.replace('_', ' ').capitalize() for name in FACES}
 # The face that goes with each feeling of a check-in.
 MOOD_FACE = {'joy': 'happy', 'sadness': 'sad', 'anxiety': 'worried', 'anger': 'angry', 'fear': 'scared',

@@ -16,7 +16,7 @@ class CastTests(unittest.TestCase):
 
     def test_every_action_has_a_length_and_changes_the_pose(self):
         self.assertEqual(set(ch.ACTION_MS),{'land','wave','hop','jump','dance','love','turn','lie','getup',
-                                            'cloudlie','cloudup','sitdown','standup','stretch'})
+                                            'cloudlie','cloudup','sitdown','standup','stretch','kiss'})
         for mood in MOODS:
             rest=ch.freeze(ch.idle_pose(ch.rest_pose(mood),0))
             for name in ch.ACTION_MS:

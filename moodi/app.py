@@ -675,6 +675,7 @@ class App:
         self.next_text = tk.StringVar()
         self.paused_var = tk.BooleanVar(value=self.settings['paused'])
         self.visits_var = tk.BooleanVar(value=self.settings['surprise_visits'])
+        self.kisses_var = tk.BooleanVar(value=self.settings['flying_kisses'])
         self.stay_var = tk.BooleanVar(value=self.settings['stay_on_screen'])
         self.closed = False
         choose_font(root)
@@ -780,6 +781,7 @@ class App:
             self.check_deadlines(now)
         self.check_due_soon(now)                         # a deadline with a time: reminded even when paused
         self.check_reminders(now)                        # reminders the user asked for, also when paused
+        self.companion.kiss_tick()                       # a flying kiss with hearts every two hours
         self.update_next_text()
         self.tick_id = self.root.after(1000,self.tick)
 
@@ -970,6 +972,14 @@ class App:
             self.companion.set_stay(self.settings['stay_on_screen'])
         except (sqlite3.Error, OSError, ValueError) as error:
             self.stay_var.set(self.settings['stay_on_screen'])
+            messagebox.showerror('Could not save settings', str(error), parent=self.root)
+
+    def toggle_kisses(self):
+        try:
+            self.store.save_settings({'flying_kisses':self.kisses_var.get()})
+            self.settings = self.store.settings()
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.kisses_var.set(self.settings['flying_kisses'])
             messagebox.showerror('Could not save settings', str(error), parent=self.root)
 
     def toggle_visits(self):

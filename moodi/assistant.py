@@ -666,8 +666,10 @@ def parse_reminder(text, now=None):
             about = re.sub(r'\b(in\s+(\d+|an?|one|two|three|half an?)\s*(hours?|hrs?|h|minutes?|mins?)|'
                            r'(at|by|around)\s+\d{1,2}([:.]\d{2})?\s*([ap]\.?\s?m\.?)?|today|tonight|tomorrow|'
                            r'(at|by)\s+(noon|midday|midnight))\b', '', topic.group(1), flags=re.I)
+            about = re.sub(r'\b(exactly|precisely|sharp|please|pls|again|now|then|on time|okay|ok|right)\b', '', about,
+                           flags=re.I)
             about = re.sub(r'\s+', ' ', about).strip(' .,!?')
-            if about and not re.match(r'^(it|this|that|the deadline)$', about, flags=re.I):
+            if about and not re.match(r'^(it|this|that|the deadline|me|them|everything)$', about, flags=re.I):
                 result['about'] = about[:1].upper() + about[1:]
     # The deadline comes from the other sentences ("I have a deadline at 10:00 pm").
     for sentence in other:

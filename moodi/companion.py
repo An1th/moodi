@@ -41,6 +41,14 @@ WORDS_FACE = {'sadness': 'hopeful', 'demotivated': 'hopeful', 'fear': 'hopeful',
               'anger': 'relaxed', 'sleepy': 'sleepy', 'unproductive': 'determined', 'motivated': 'excited',
               'productive': 'proud', 'calm': 'relaxed', 'joy': 'happy', 'disgust': 'cheeky'}
 # Faces MOODI pulls now and then by itself, while it waits.
+# Friendly words for reminders (0.28).
+SOON_HEADS = ("Hey there! Hope you're not too stressed about the deadline.",
+              'Hi! Just me, checking in on your deadline.',
+              'Hey you! How are you holding up?')
+CHEERS = ('Keep going, you can do it!', "You've got this!", 'One step at a time. You can do it!',
+          "Take a breath. You're doing great!")
+DONE_WORDS = ('Yay, well done! You did it.', 'One less thing to carry today. Be proud of yourself.')
+KISS_SECONDS = 2*60*60               # a flying kiss with hearts every two hours
 IDLE_FACES = ('thinking', 'bored', 'cheeky', 'happy', 'shy', 'confused', 'hopeful', 'relaxed', 'proud', 'amazed')
 
 
@@ -516,6 +524,10 @@ class Companion:
         self.life_timer=None
         self.next_idle=time.monotonic()+random.uniform(30,60)
         self.wake_at=None              # when a rest ends by itself
+        self.rest_since=None           # when the current rest began
+        self.rest_seconds=30           # a rest lasts at least this long (the pointer does not end it sooner)
+        self.kiss_seconds=KISS_SECONDS
+        self.next_kiss=time.monotonic()+self.kiss_seconds
         self.pointer_far=True          # the pointer was far away (so its return earns a wave)
         self.last_wave=0
         self.hover_since=None          # when the pointer came to rest on MOODI (a shy smile after a moment)
@@ -554,7 +566,8 @@ class Companion:
         play.add_command(label='Dance',command=lambda:self.perform(['dance']))
         play.add_command(label='Jump',command=lambda:self.perform(['jump']))
         play.add_command(label='Send hearts',command=lambda:self.perform(['love']))
-        play.add_command(label='The whole show',command=lambda:self.perform(['dance','jump','love']))
+        play.add_command(label='Flying kiss',command=lambda:self.perform(['kiss']))
+        play.add_command(label='The whole show',command=lambda:self.perform(['dance','jump','love','kiss']))
         play.add_separator()
         play.add_command(label='Meditate',command=lambda:self.rest('meditate',manual=True))
         play.add_command(label='Nap on a cloud',command=lambda:self.rest('cloud',manual=True))
@@ -575,6 +588,7 @@ class Companion:
         self.menu.add_separator()
         self.menu.add_checkbutton(label='Pause automatic prompts',variable=app.paused_var,command=app.toggle_pause)
         self.menu.add_checkbutton(label='Drop by with kind words every 20 minutes',variable=app.visits_var,command=app.toggle_visits)
+        self.menu.add_checkbutton(label='Flying kisses every 2 hours',variable=app.kisses_var,command=app.toggle_kisses)
         self.menu.add_checkbutton(label='Stay on screen',variable=app.stay_var,command=app.toggle_stay)
         self.menu.add_command(label='Walk away for 10 minutes',command=self.hide_temporarily)
         self.menu.add_command(label='Return to bottom-left corner',command=self.reset_position)
@@ -813,10 +827,12 @@ class Companion:
                 if on_done:on_done()
                 return
             name=acts.pop(0)
-            if name=='love':
+            if name in ('love','kiss'):
+                count=6 if name=='love' else 9
                 if self.walk_duration_ms:
-                    self.heart_timer=self.root.after(int(ACTION_MS['love']*.34),self.send_hearts)
-                else:self.send_hearts()
+                    self.heart_timer=self.root.after(int(ACTION_MS[name]*(.34 if name=='love' else .45)),
+                                                     lambda:self.send_hearts(count))
+                else:self.send_hearts(count)
             self.gesture(name,following)
         following()
 
@@ -1022,7 +1038,8 @@ class Companion:
                 self.wake(lambda:self.rest(kind,manual=True));return
         elif self.character.lying() or self.character.action or self.character.walking:return
         self.character.show_face(None)
-        self.wake_at=time.monotonic()+random.uniform(30,60)
+        self.rest_since=time.monotonic()
+        self.wake_at=self.rest_since+random.uniform(self.rest_seconds,self.rest_seconds*2)
         self.character.lie_down(kind=kind)
 
     def wake(self,then=None):
@@ -1059,7 +1076,9 @@ class Companion:
         bubble_open=self.bubble is not None and not self.minimized
         busy=character.action is not None or character.walking
         if character.resting:
-            if (self.wake_at and now>=self.wake_at) or distance<size*.6 or bubble_open:self.wake()
+            # A rest lasts a solid 30 seconds: the pointer passing by does not end it before then.
+            settled=now-(self.rest_since or 0)>=self.rest_seconds
+            if (self.wake_at and now>=self.wake_at) or (settled and distance<size*.6) or bubble_open:self.wake()
             self.pointer_far=distance>size*2.2
             return
         # The pointer resting on MOODI for a moment: a shy smile (now and then).
@@ -1090,6 +1109,29 @@ class Companion:
             elif choice=='wave':self.last_wave=now;character.play('wave',duration_ms=900)
             elif choice=='hop':character.play('hop')
             else:character.play('stretch')                      # a stretch, standing
+
+    def kiss_tick(self):
+        """Every two hours, a flying kiss with hearts. It waits for a free moment: never in the
+        middle of a pop-up, a rest or a walk."""
+        now=time.monotonic()
+        settings=self.app.settings
+        if now<self.next_kiss or self.app.closed:return
+        if not settings.get('flying_kisses',True) or settings.get('paused'):
+            self.next_kiss=now+self.kiss_seconds;return
+        character=self.character
+        if self.state=='present' and self.stay:
+            if (self.bubble is not None or self.visiting or character.walking or character.action is not None
+                    or character.lying() or self.app.checkin is not None):
+                return                                   # try again in a moment
+            self.next_kiss=now+self.kiss_seconds
+            self.run_acts(['kiss'])
+            self.make_face('in_love',3)
+        elif self.state=='away' and not self.hidden_timer:
+            self.next_kiss=now+self.kiss_seconds
+            if not any(m['kind']=='kiss' for m in self.mail):
+                self.mail.append({'kind':'kiss','name':'','uid':None,'face':'in_love',
+                                  'text':'Sending you a flying kiss!','second':random.choice(CHEERS)})
+                self.deliver_mail()
 
     def restore(self):
         self.hidden_timer=None
@@ -1148,9 +1190,11 @@ class Companion:
             said=(f'{name} wants to be friends with your MOODI.',
                   'Friends can send each other a hi or hearts. Nothing from your journal is shared.')
             act='wave';face='hopeful'
+        elif item['kind']=='kiss':
+            said=(item['text'],item.get('second',''));act='kiss';face='in_love'
         else:
             said=(item['text'],item.get('second',''));act='wave';face=item.get('face') or 'happy'
-        self.visit(said=said,act=act,reply=item if item['kind']!='note' else None,face=face)
+        self.visit(said=said,act=act,reply=item if item['kind'] not in ('note','kiss') else None,face=face)
 
     def waits_for_answer(self):
         """Friend requests and updates stay up until answered; other words close by themselves."""
@@ -1186,10 +1230,12 @@ class Companion:
         minutes=max(1,round((due-now).total_seconds()/60))
         left=(f'{minutes} minutes' if minutes<55 else 'about 1 hour' if minutes<=65 else
               f'about {round(minutes/60)} hours')
-        head=f"{task['text']}: due at {assistant.fmt_clock(due.time())}, in {left}."
+        head=random.choice(SOON_HEADS)
+        lines=(f"This is a friendly reminder that \"{task['text']}\" is due at {assistant.fmt_clock(due.time())}, "
+               f"in {left}. {random.choice(CHEERS)} How is it going?")
         self.mail=[m for m in self.mail if not (m['kind']=='soon' and m.get('todo_id')==task['id'])]
         self.urgent({'kind':'soon','name':'','uid':None,'todo_id':task['id'],'text':task['text'],'head':head,
-                     'lines':'How is it going?','face':'determined'})
+                     'lines':lines,'face':'hopeful'})
 
     URGENT=('soon','reminder','check','late')
 
@@ -1215,25 +1261,32 @@ class Companion:
         text=task['text'] if task else reminder['text']
         if reminder['kind']=='check':
             submit=bool(re.search(r'submit',reminder['text']+' '+text,flags=re.I))
-            head=f"It is {assistant.fmt_clock(now.time())}. " + ('Did you submit it?' if submit else 'Is it done?')
+            head=f"Hey there, it's {assistant.fmt_clock(now.time())}! " + ('Did you submit it?' if submit else 'Is it done?')
             item={'kind':'check','name':'','uid':None,'todo_id':reminder.get('todo_id'),'text':text,'head':head,
-                  'lines':text,'face':'curious' if 'curious' in FACES else 'thinking','submit':submit}
+                  'lines':f"I promised to check on \"{text}\". Whatever the answer, I'm proud of you for working on it.",
+                  'face':'hopeful','submit':submit}
         else:
             lines=''
             if task and task.get('due') and not task['done']:
                 due=assistant.due_datetime(task['due'])
                 minutes=round((due-now).total_seconds()/60)
                 if assistant.parse_due(task['due'])[1] is None:
-                    lines=f"It is due {assistant.describe_due(task['due'])}."
+                    lines=f"This is a friendly reminder that \"{text}\" is due {assistant.describe_due(task['due'])}."
                 elif minutes>0:
                     hours,mins=divmod(minutes,60)
                     left=' and '.join(b for b in ((f'{hours} hour'+('s' if hours!=1 else '')) if hours else '',
                                                   (f'{mins} minute'+('s' if mins!=1 else '')) if mins else '') if b)
-                    lines=f"It is due at {assistant.fmt_clock(due.time())}, in {left}."
+                    lines=f"This is a friendly reminder that \"{text}\" is due at {assistant.fmt_clock(due.time())}, in {left}."
                 else:
-                    lines=f"It was due at {assistant.fmt_clock(due.time())}."
+                    lines=f"Just a friendly reminder about \"{text}\". It was due at {assistant.fmt_clock(due.time())}."
+                lines+=' '+random.choice(CHEERS)
+            elif text=='Your reminder':
+                lines="You asked me to remind you about now, so here I am!"
+            else:
+                lines=f"You asked me to remind you: {text[:1].lower()+text[1:]}. Here I am!"
             item={'kind':'reminder','name':'','uid':None,'todo_id':reminder.get('todo_id'),'text':text,
-                  'head':f'Reminder: {text}','lines':lines,'face':'determined','task':bool(task and not task['done'])}
+                  'head':random.choice(SOON_HEADS) if task and task.get('due') else 'Hey there! Friendly reminder time.',
+                  'lines':lines,'face':'hopeful','task':bool(task and not task['done'])}
         self.urgent(item)
 
     def reminder_answer(self,answer):
@@ -1249,15 +1302,16 @@ class Companion:
             elif answer=='done' and todo_id is not None:
                 store.set_todo_done(todo_id);store.set_todo_status(todo_id,None)
                 self.app.todos_changed(ticked=True)
-                self.note('Well done! That one is finished.','One less thing to carry today.',face='proud')
+                self.note(*DONE_WORDS,face='proud')
             elif answer=='not yet' and todo_id is not None:
                 store.set_todo_status(todo_id,'not done yet')
                 store.add_reminder(('Submit: ' if reply.get('submit') else '')+reply.get('text','Your task'),
                                    datetime.now().astimezone()+timedelta(minutes=15),'check',todo_id)
                 self.app.todos_changed()
                 self.mail.append({'kind':'late','name':'','uid':None,'todo_id':todo_id,'face':'determined',
-                                  'head':'Then go for it now. You can do this.',
-                                  'lines':'I will check again in 15 minutes. If you need more time, you can move the deadline.'})
+                                  'head':"That's okay, no stress. You can still do it!",
+                                  'lines':"Give it your best now. I'll check on you again in 15 minutes. "
+                                          'If you need more time, you can move the deadline.'})
                 self.deliver_mail()
         except (ValueError,sqlite3.Error,OSError) as error:
             self.app.message.set(str(error))
@@ -1278,13 +1332,13 @@ class Companion:
             return
         self.app.todos_changed(ticked=answer=='done')
         if answer=='done':
-            self.note('Well done! That one is finished.','One less thing to carry today.',face='proud')
+            self.note(*DONE_WORDS,face='proud')
         elif answer=='on track':
-            self.note('Great, keep going.','I will leave you to it. You have got this.',face='determined')
+            self.note('Great, keep going!',"I'm cheering for you. You've got this.",face='determined')
         else:
             self.mail.append({'kind':'behind','name':'','uid':None,'todo_id':todo_id,'face':'hopeful',
-                              'head':'That is okay. Take a breath.',
-                              'lines':'Pick the next small step and start there. If you need more time, you can move the deadline.'})
+                              'head':"That's okay, no stress. Take a deep breath.",
+                              'lines':'One small step at a time, you can do it. If you need more time, you can move the deadline.'})
             self.deliver_mail()
 
     def move_deadline(self):

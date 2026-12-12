@@ -79,6 +79,9 @@ def main():
             c.rest();until(lambda:ch.resting and ch.action is None,what='lying down')
             assert dict(zip(POSE_KEYS,ch.pose()))['lie']==1
             pointer(size//2,size//2)
+            for _ in range(10):root.update();time.sleep(.05)
+            assert ch.resting,'A rest lasts a solid 30 seconds before the pointer can wake MOODI'
+            c.rest_since=time.monotonic()-31
             until(lambda:not ch.resting and ch.action is None,what='getting up')
             # A rest also ends by itself.
             pointer(size*4,-size*2)

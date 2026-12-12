@@ -285,6 +285,11 @@ class ReminderRequestTests(unittest.TestCase):
         self.assertEqual(a.reminder_summary(dict(p,added=True),datetime(2026,12,11,21,50)),
                          'I put "Deadline at 10:00 pm" on your list, due today at 10:00 pm. I\'ll remind you at 9:55 pm.')
 
+    def test_filler_words_are_not_the_topic(self):
+        p=a.parse_reminder('I have a deadline in 10 min, remind me about it exactly in 5 min',datetime(2026,12,11,22,37))
+        self.assertEqual((p['task'],p['about'],p['remind_at']),('Deadline at 10:47 pm','Deadline at 10:47 pm',datetime(2026,12,11,22,42)))
+        self.assertEqual(self.plan('Remind me in 10 minutes to stretch, please')['about'],'Stretch')
+
     def test_whole_day_deadline_is_checked_at_six(self):
         p=self.plan('I need to send the slides by Friday. Make sure I did it.')
         self.assertEqual((p['task'],p['due'],p['check_at']),('Send the slides by Friday',date(2026,12,18),datetime(2026,12,18,18)))

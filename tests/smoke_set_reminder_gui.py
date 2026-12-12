@@ -70,7 +70,7 @@ def main():
             r=wait_for('reminder')
             assert r and r['todo_id']==task['id'],r
             text=words(c.bubble)
-            assert f'Reminder: Deadline at {clock}' in text and 'in 2 hours and 55 minutes' in text,text
+            assert f'friendly reminder that "Deadline at {clock}" is due at {clock}, in 2 hours and 55 minutes' in text,text
             assert buttons(c.bubble,'Done!') and buttons(c.bubble,'Thanks') and buttons(c.bubble,'Again in 10 min')
             assert c.waits_for_answer()
             app.check_reminders(now+timedelta(minutes=6));settle()
@@ -87,7 +87,7 @@ def main():
             buttons(c.bubble,'Not yet')[0].invoke();settle(.3)
             assert store.todo(task['id'])['status']=='not done yet'
             r=wait_for('late')
-            assert r and 'go for it' in words(c.bubble) and buttons(c.bubble,'Move the deadline'),words(c.bubble)
+            assert r and 'no stress' in words(c.bubble) and 'again in 15 minutes' in words(c.bubble) and buttons(c.bubble,'Move the deadline'),words(c.bubble)
             buttons(c.bubble,'Okay')[0].invoke();settle()
             later=[r for r in store.pending_reminders() if r['kind']=='check']
             assert len(later)==1,later
@@ -123,7 +123,8 @@ def main():
             if c.bubble is not None:c.dismiss()
             app.check_reminders(datetime.fromisoformat(water[0]['at']).astimezone());settle(.4)
             r=wait_for('reminder')
-            assert r and 'Reminder: Drink water' in words(c.bubble) and buttons(c.bubble,'Thanks, MOODI') and not buttons(c.bubble,'Done!')
+            assert r and 'Friendly reminder' in words(c.bubble) and 'remind you: drink water' in words(c.bubble),words(c.bubble)
+            assert buttons(c.bubble,'Thanks, MOODI') and not buttons(c.bubble,'Done!')
             b=c.bubble;b.update_idletasks()
             assert b.winfo_x()>=0 and b.winfo_y()>=0 and b.winfo_x()+b.winfo_width()<=b.winfo_screenwidth()
             buttons(c.bubble,'Thanks, MOODI')[0].invoke();settle()
