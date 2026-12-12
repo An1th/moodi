@@ -56,14 +56,20 @@ def main():
             pointer_at(home+size*1.35,ground+size*.45)
             until(lambda:'wave' in seen,'a wave hello')
             until(lambda:ch.action is None,'the wave to end')
-            # 2. The pointer on the belly: giggles, again and again while it stays.
-            seen.clear()
+            # 2. The pointer on the belly: one giggle for each touch, not an endless loop.
+            plays=[];real_play=ch.play
+            ch.play=lambda name,*a,**k:(plays.append(name),real_play(name,*a,**k))[1]
             pointer_at(home+size*.5,ground+size*.7)
             until(lambda:ch.action and ch.action[0]=='tickle','a tickle')
             assert root.winfo_x()==home and not c.chasing
-            wait(2.2)
-            assert not c.chasing and root.winfo_x()==home,'A tickle is not a game of catch'
+            wait(3.5)
+            assert plays.count('tickle')==1,f'One giggle while the pointer stays: {plays}'
+            assert ch.action is None and not c.chasing and root.winfo_x()==home,'The giggles stop, and no game of catch'
+            pointer_at(*far);wait(.6)
+            pointer_at(home+size*.5,ground+size*.7)
+            until(lambda:plays.count('tickle')==2,'a second giggle after moving off the belly and back')
             pointer_at(*far);until(lambda:ch.action is None,'the giggles to end',seconds=4)
+            ch.play=real_play
             # 3. The pointer lingering nearby, up in the air: MOODI runs to it, turns round, leaps and catches it.
             c.last_game=0;seen.clear();ys.clear();shadows.clear();results.clear()
             target=(min(sw-size,home+size*2.2),ground-size*.55)
@@ -106,16 +112,42 @@ def main():
             assert results[0]==(False,True) and c.go_home_after and root.winfo_y()==ground
             c.dismiss()
             until(lambda:root.winfo_x()==home and not ch.walking and ch.action is None,'home after the pop-up',seconds=12)
-            # 7. Switched off: no tickles and no games.
+            # 7. The pointer right over MOODI's head: a game too, caught with a little jump in place.
+            pointer_at(*far);wait(.3)
+            c.last_game=0;results.clear()
+            pointer_at(home+size*.5,ground+size*.25)
+            until(lambda:results,'a game with the pointer on its head',seconds=8)
+            assert results[0]==(True,False),results
+            until(lambda:ch.action is None and not ch.walking and root.winfo_x()==home,'settled again',seconds=8)
+            # 8. As high as MOODI can leap: still caught.
+            pointer_at(*far);wait(.3)
+            c.last_game=0;results.clear();ys.clear()
+            pointer_at(home+size*1.6,ground-size*1.4)
+            until(lambda:results,'a game up high',seconds=12)
+            assert results[0]==(True,False),f'High up, still caught: {results}'
+            assert min(ys)<ground-size*1.2
+            until(lambda:root.winfo_x()==home and ch.action is None and not ch.walking,'home again',seconds=12)
+            # 9. Resting: after its solid 30 seconds, the pointer lingering by wakes MOODI to play.
+            pointer_at(*far);wait(.3)
+            c.last_game=0;results.clear()
+            c.rest('lie');until(lambda:ch.resting and ch.action is None,'lying down')
+            pointer_at(home+size*1.8,ground-size*.3);wait(2.5)
+            assert ch.resting and not c.chasing,'Not in the first 30 seconds of a rest'
+            c.rest_since=time.monotonic()-31;c.wake_at=time.monotonic()+999
+            until(lambda:c.chasing,'waking up to play',seconds=8)
+            until(lambda:results,'that game to end',seconds=12)
+            until(lambda:root.winfo_x()==home and ch.action is None and not ch.walking,'home after it',seconds=12)
+            # 10. Switched off: no tickles and no games.
             app.play_var.set(False);app.toggle_pointer_play()
             assert store.settings()['pointer_play'] is False
             c.last_game=0;seen.clear()
+            pointer_at(*far);wait(.6)
             pointer_at(home+size*.5,ground+size*.7);wait(1.2)
             assert 'tickle' not in seen
             pointer_at(*target);wait(2.2)
             assert not c.chasing
             assert not errors,errors
-            print('Pointer play passed: a wave when the pointer comes close, giggles on the belly, a chase with 3D turns, '
+            print('Pointer play passed: a wave when the pointer comes close, one giggle per belly touch, catches on its head, up high and after a rest, a chase with 3D turns, '
                   'a leap off the ground to catch it, a hug, home again, a rest between games, a spin when it changes '
                   'direction, a shrug when it gets away, stops for a pop-up, and a switch in the menu.')
         finally:app.quit()

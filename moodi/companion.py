@@ -531,7 +531,7 @@ class Companion:
         self.belly_since=None          # when the pointer came onto the belly
         self.near_since=None           # when the pointer started lingering near MOODI
         self.catch_after=1.5           # seconds of lingering before MOODI tries to catch it
-        self.game_rest=20              # seconds between two games of catch
+        self.game_rest=12              # seconds between two games of catch
         self.chase_seconds=8           # MOODI gives up after this long
         self.last_game=0
         self.chasing=False
@@ -540,6 +540,10 @@ class Companion:
         self.chase_turn_dir=None
         self.chase_last=0
         self.go_home_after=False       # a game was cut short by a pop-up: walk home once it closes
+        self.reach=1.5                 # how far above its head MOODI can catch, in MOODI heights
+        self.tickled=False             # giggled for this touch already (0.29.1: one giggle per touch)
+        self.belly_left=None
+        self.last_tickle=0
         self.next_kiss=time.monotonic()+self.kiss_seconds
         self.pointer_far=True          # the pointer was far away (so its return earns a wave)
         self.last_wave=0
@@ -1094,26 +1098,43 @@ class Companion:
         if character.resting:
             # A rest lasts a solid 30 seconds: the pointer passing by does not end it before then.
             settled=now-(self.rest_since or 0)>=self.rest_seconds
+            playful=self.app.settings.get('pointer_play',True) and self.walk_duration_ms
+            if playful and settled and not bubble_open and self.in_catch_zone(x,y,distance) \
+                    and now-self.last_game>self.game_rest and not character.action:
+                # The pointer lingering by a resting MOODI (after its 30 seconds): it wakes up to play.
+                if self.near_since is None:self.near_since=now
+                elif now-self.near_since>=self.catch_after:
+                    self.near_since=None;self.wake(self.start_chase)
+                    return
+            elif not (playful and self.in_catch_zone(x,y,distance)):
+                self.near_since=None
             if (self.wake_at and now>=self.wake_at) or (settled and distance<size*.6) or bubble_open:self.wake()
             self.pointer_far=distance>size*2.2
             return
         # Like a little kid (0.29): the pointer on its belly tickles.
         playful=self.app.settings.get('pointer_play',True) and self.walk_duration_ms
         rx=x-self.root.winfo_rootx();ry=y-self.root.winfo_rooty()
-        if playful and not bubble_open and .36*size<=rx<=.64*size and .58*size<=ry<=.82*size:
-            self.hover_since=None;self.near_since=None
-            if not character.walking and (character.action is None or character.action[0]!='tickle'):
+        if playful and not bubble_open and self.on_belly(rx,ry):
+            self.hover_since=None;self.near_since=None;self.belly_left=None
+            if not character.walking and character.action is None and not self.tickled:
                 if self.belly_since is None:self.belly_since=now
-                elif now-self.belly_since>.25 and character.action is None:character.play('tickle')
+                elif now-self.belly_since>.25 and now-self.last_tickle>=2:
+                    # One giggle for each touch: to tickle again, move off the belly and back.
+                    self.tickled=True;self.last_tickle=now
+                    character.play('tickle',lambda:self.make_face('happy',2))
             return
         self.belly_since=None
+        if self.tickled:
+            if self.belly_left is None:self.belly_left=now
+            elif now-self.belly_left>.4:self.tickled=False;self.belly_left=None
         if self.go_home_after and not busy and not bubble_open and self.chase_home is not None:
             self.go_home_after=False;self.walk_home()
             return
-        # The pointer resting on MOODI for a moment: a shy smile (now and then).
+        # The pointer resting on MOODI for a moment: a shy smile (now and then). When playing,
+        # the smile comes a little sooner, and then MOODI jumps up to catch the pointer.
         if distance<size*.45 and not busy and not bubble_open and not character.current_face():
             if self.hover_since is None:self.hover_since=now
-            elif now-self.hover_since>1.5 and now-self.last_shy>45:
+            elif now-self.hover_since>(.7 if playful else 1.5) and now-self.last_shy>45:
                 self.last_shy=now;self.make_face('shy',3)
         else:
             self.hover_since=None
@@ -1125,15 +1146,14 @@ class Companion:
             self.last_wave=now;self.pointer_far=False
             if self.walk_duration_ms:
                 character.play('wave',duration_ms=900)
-                if playful:self.root.after(950,lambda:self.make_face('happy',2.5))
+                if playful and distance>size*.7:self.root.after(950,lambda:self.make_face('happy',2.5))
             return
         if distance>size*2.2:self.pointer_far=True
         # The pointer lingering close by: MOODI tries to catch it.
-        top=self.root.winfo_rooty()
-        if (playful and size*.7<distance<size*2.5 and top-size*1.8<y<top+size*.85
-                and now-self.last_game>self.game_rest):
+        if playful and self.in_catch_zone(x,y,distance) and now-self.last_game>self.game_rest:
             if self.near_since is None:self.near_since=now
-            elif now-self.near_since>=self.catch_after:
+            elif now-self.near_since>=self.catch_after and not (distance<size*.7 and character.current_face()):
+                # (On MOODI itself, the shy smile comes first.)
                 self.near_since=None;self.start_chase()
                 return
         else:
@@ -1152,6 +1172,19 @@ class Companion:
             else:character.play('stretch')                      # a stretch, standing
 
     # ---- catch the pointer (0.29) ---------------------------------------------------------
+    def on_belly(self,rx,ry):
+        """Is the pointer (relative to MOODI's window) on its tummy?"""
+        size=self.character.size
+        return .36*size<=rx<=.64*size and .58*size<=ry<=.82*size
+
+    def in_catch_zone(self,x,y,distance):
+        """Close enough to MOODI to play catch: around it or on it (not on the belly, which
+        tickles), up to as high as it can leap, and never down on the taskbar below it."""
+        size=self.character.size
+        top=self.root.winfo_rooty()
+        if self.on_belly(x-self.root.winfo_rootx(),y-top):return False
+        return distance<size*2.5 and top-size*self.reach<y<top+size*.85
+
     def start_chase(self):
         """The pointer has been lingering close by: MOODI runs after it, turning round as it
         changes direction, and leaps up to catch it."""
@@ -1219,7 +1252,8 @@ class Companion:
         self.chase_tries+=1
         px,py=self.root.winfo_pointerxy()
         x0=self.root.winfo_x();y0=self.walk_y
-        rise=max(size*.1,min(size*1.5,y0-(py-size*.28)))
+        rise=max(size*.1,min(size*(self.reach+.45),y0-(py-size*.28)))
+        rise=min(rise,max(size*.1,y0))                    # never above the top of the screen
         if rise>size*.3:
             ch.shadow=False;ch.frame_key=None            # off the ground: the shadow stays behind
         duration=ACTION_MS['catch']/1000
@@ -1232,9 +1266,10 @@ class Companion:
             h=rise*math.sin(math.pi*min(1,max(0,(u-.22)/.66)))
             y=round(y0-h)
             self.root.geometry(f'+{x0}+{y}')
-            if not caught[0] and .45<=u<=.8:
+            if not caught[0] and .3<=u<=.9:
+                # Caught when the pointer is at the hands, or anywhere on the upper half of MOODI.
                 qx,qy=self.root.winfo_pointerxy()
-                if abs(qx-(x0+size/2))<size*.4 and abs(qy-(y+size*.28))<size*.42:caught[0]=True
+                if abs(qx-(x0+size/2))<size*.45 and y<=qy<=y+size*.62:caught[0]=True
             if u<1:
                 self.motion_timer=self.root.after(16,fly);return
             self.root.geometry(f'+{x0}+{y0}')
