@@ -243,3 +243,91 @@ class HourReminderStoreTests(unittest.TestCase):
         task=old.todos()[0]
         self.assertEqual((task['text'],task['due'],task['reminded_at'],task['status']),('Old task','2026-12-20',None,None))
         old.close()
+
+
+class ReminderRequestTests(unittest.TestCase):
+    """Reminders the user asks for (0.27): "Remind me in 5 minutes and make sure I submitted at the deadline"."""
+    NOW=datetime(2026,12,12,17,0)
+
+    def plan(self,text):
+        return a.parse_reminder(text,self.NOW)
+
+    def test_the_example(self):
+        p=self.plan('hey MOODI, I have a deadline at 10:00 pm. Remind me in 5 minutes and make sure that I have submited at the deadline.')
+        self.assertEqual((p['task'],p['due'],p['remind_at'],p['check_at'],p['problem']),
+                         ('Deadline at 10:00 pm',datetime(2026,12,12,22),datetime(2026,12,12,17,5),datetime(2026,12,12,22),''))
+        self.assertEqual(a.reminder_summary(dict(p,added=True),self.NOW),
+                         'I put "Deadline at 10:00 pm" on your list, due today at 10:00 pm. '
+                         "I'll remind you at 5:05 pm, and at 10:00 pm I'll check that you submitted it.")
+
+    def test_other_ways_to_ask(self):
+        D=lambda h,m=0,day=12:datetime(2026,12,day,h,m)
+        cases={'Remind me in 10 minutes to drink water':(None,None,D(17,10),None,'Drink water'),
+               'remind me tomorrow at 8 to pay the rent':(None,None,D(8,0,13),None,'Pay the rent'),
+               'Remind me to call Ana at 6':(None,None,D(18),None,'Call Ana'),
+               'Submit the report at 9 pm. Remind me 30 minutes before.':('Submit the report at 9 pm',D(21),D(20,30),None,None),
+               'Make sure I submitted the abstract by 11 pm':('Submit the abstract',D(23),None,D(23),None),
+               'Hey MOODI! The poster is due at 6 pm, please remind me in 30 min':('The poster is due at 6 pm',D(18),D(17,30),None,None),
+               'Deadline tomorrow at 10 am, remind me at 9 am and check with me at the deadline':
+                   ('Deadline tomorrow at 10 am',D(10,0,13),D(9,0,13),D(10,0,13),None),
+               'Can you remind me in 2 hours?':(None,None,D(19),None,'Your reminder'),
+               'remind me in half an hour to call mum':(None,None,D(17,30),None,'Call mum'),
+               'The talk is at 8 pm. Remind me.':('The talk is at 8 pm',D(20),D(19),None,None)}
+        for text,(task,due,remind,check,about) in cases.items():
+            p=self.plan(text)
+            self.assertEqual((p['task'],p['due'],p['remind_at'],p['check_at']),(task,due,remind,check),text)
+            if about:self.assertEqual(p['about'],about,text)
+            self.assertEqual(p['problem'],'',text)
+
+    def test_a_deadline_in_minutes(self):
+        p=a.parse_reminder('I have a deadline in 10 min..remind me in 5 min',datetime(2026,12,11,21,50))
+        self.assertEqual((p['task'],p['due'],p['remind_at']),('Deadline at 10:00 pm',datetime(2026,12,11,22),datetime(2026,12,11,21,55)))
+        self.assertEqual(a.reminder_summary(dict(p,added=True),datetime(2026,12,11,21,50)),
+                         'I put "Deadline at 10:00 pm" on your list, due today at 10:00 pm. I\'ll remind you at 9:55 pm.')
+
+    def test_whole_day_deadline_is_checked_at_six(self):
+        p=self.plan('I need to send the slides by Friday. Make sure I did it.')
+        self.assertEqual((p['task'],p['due'],p['check_at']),('Send the slides by Friday',date(2026,12,18),datetime(2026,12,18,18)))
+
+    def test_problems_and_not_reminders(self):
+        self.assertIn('When should I remind you',self.plan('Remind me')['problem'])
+        self.assertIn('When is it due',self.plan('Remind me to check, and make sure I finished it')['problem'])
+        for text in ('Finished the draft.','Did I mention the dentist?','Feeling tired at 4','Make sure to rest'):
+            self.assertIsNone(self.plan(text),text)
+        self.assertFalse(a.is_reminder_request("I shouldn't have a distraction"))
+
+
+class ReminderStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.store=Store(Path(self.tmp.name))
+    def tearDown(self):
+        self.store.close();self.tmp.cleanup()
+
+    def test_reminders(self):
+        s=self.store
+        t=s.add_todo('Deadline',due='2026-12-12T22:00')
+        first=s.add_reminder('Deadline',datetime(2026,12,12,17,5),'remind',t)
+        s.add_reminder('Deadline',datetime(2026,12,12,22),'check',t)
+        s.add_reminder('Drink water',datetime(2026,12,12,17,10).astimezone())
+        self.assertEqual(s.due_reminders(datetime(2026,12,12,17,4)),[])
+        self.assertEqual([r['id'] for r in s.due_reminders(datetime(2026,12,12,17,5))],[first])
+        s.finish_reminder(first)
+        self.assertEqual([r['text'] for r in s.due_reminders(datetime(2026,12,12,17,30))],['Drink water'])
+        s.update_todo(t,'Deadline','2026-12-13T09:00')
+        self.assertEqual([r['at'] for r in s.pending_reminders() if r['kind']=='check'],['2026-12-13T09:00:00'],
+                         'the check follows a moved deadline')
+        s.update_todo(t,'Deadline','2026-12-14')
+        self.assertEqual([r['at'] for r in s.pending_reminders() if r['kind']=='check'],['2026-12-14T18:00:00'])
+        self.assertEqual(s.todo(t)['text'],'Deadline');self.assertIsNone(s.todo(999))
+        s.delete_todo(t)
+        self.assertEqual([r['text'] for r in s.pending_reminders()],['Drink water'],'a removed task takes its reminders along')
+        with self.assertRaises(ValueError):s.add_reminder('x',datetime(2026,12,12),'alarm')
+
+    def test_old_journal_gets_the_table(self):
+        path=Path(self.tmp.name)/'old';path.mkdir()
+        db=sqlite3.connect(path/'journal.sqlite3')
+        db.executescript('CREATE TABLE todos (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT);')
+        db.commit();db.close()
+        old=Store(path)
+        self.assertEqual(old.pending_reminders(),[])
+        old.close()

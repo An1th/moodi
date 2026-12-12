@@ -3,10 +3,11 @@ import ctypes
 import ctypes.util
 import math
 import random
+import re
 import sqlite3
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 import tkinter as tk
 from tkinter import ttk, messagebox
 from .core import MOODS
@@ -1137,7 +1138,7 @@ class Companion:
             said=(f'{name} says hi!','A little wave from a friend, just for you.');act='wave';face='excited'
         elif item['kind']=='hearts':
             said=(f'{name} sent you hearts.','Someone is thinking of you right now.');act='love';face='in_love'
-        elif item['kind'] in ('deadlines','soon','behind'):
+        elif item['kind'] in ('deadlines','soon','behind','reminder','check','late'):
             said=(item['head'],item['lines']);act='wave';face=item.get('face','determined')
         elif item['kind']=='update':
             said=(f'A new MOODI is ready: version {item["version"]}.',
@@ -1153,7 +1154,8 @@ class Companion:
 
     def waits_for_answer(self):
         """Friend requests and updates stay up until answered; other words close by themselves."""
-        return bool(self.reply and self.reply.get('kind') in ('request','update','deadlines','soon','behind'))
+        return bool(self.reply and self.reply.get('kind') in ('request','update','deadlines','soon','behind',
+                                                                'reminder','check','late'))
 
     def remind_deadlines(self,tasks,afternoon=False):
         """Tell the user what is due: in the first visit of the day, and again on the due day."""
@@ -1186,11 +1188,79 @@ class Companion:
               f'about {round(minutes/60)} hours')
         head=f"{task['text']}: due at {assistant.fmt_clock(due.time())}, in {left}."
         self.mail=[m for m in self.mail if not (m['kind']=='soon' and m.get('todo_id')==task['id'])]
-        # Before other news, after earlier deadline reminders (soonest first).
-        place=next((i for i,m in enumerate(self.mail) if m['kind']!='soon'),len(self.mail))
-        self.mail.insert(place,{'kind':'soon','name':'','uid':None,'todo_id':task['id'],'text':task['text'],'head':head,
-                            'lines':'How is it going?','face':'determined'})
+        self.urgent({'kind':'soon','name':'','uid':None,'todo_id':task['id'],'text':task['text'],'head':head,
+                     'lines':'How is it going?','face':'determined'})
+
+    URGENT=('soon','reminder','check','late')
+
+    def urgent(self,item):
+        """A reminder at a set time: before other news (after earlier reminders), and MOODI makes room for it."""
+        place=next((i for i,m in enumerate(self.mail) if m['kind'] not in self.URGENT),len(self.mail))
+        self.mail.insert(place,item)
+        if self.hidden_timer:
+            # "Walk away for 10 minutes" waits for nothing that has a time.
+            self.root.after_cancel(self.hidden_timer);self.hidden_timer=None
+        if (self.bubble is not None and not self.bubble_typing and self.app.checkin is None
+                and not (self.reply and self.reply.get('kind') in self.URGENT+('request','update'))):
+            # A check-in nobody is typing in comes back later; other news waits its turn again.
+            earlier=self.reply if self.bubble_mode=='words' else None
+            self.dismiss()
+            if earlier:self.mail.append(earlier)
         self.deliver_mail()
+
+    # ---- reminders the user asked for ----------------------------------------------------
+    def remind_now(self,reminder,task=None,now=None):
+        """'Reminder: Deadline at 10:00 pm' or, at the deadline, 'It is 10:00 pm. Did you submit it?'"""
+        now=(now or datetime.now().astimezone()).replace(tzinfo=None)
+        text=task['text'] if task else reminder['text']
+        if reminder['kind']=='check':
+            submit=bool(re.search(r'submit',reminder['text']+' '+text,flags=re.I))
+            head=f"It is {assistant.fmt_clock(now.time())}. " + ('Did you submit it?' if submit else 'Is it done?')
+            item={'kind':'check','name':'','uid':None,'todo_id':reminder.get('todo_id'),'text':text,'head':head,
+                  'lines':text,'face':'curious' if 'curious' in FACES else 'thinking','submit':submit}
+        else:
+            lines=''
+            if task and task.get('due') and not task['done']:
+                due=assistant.due_datetime(task['due'])
+                minutes=round((due-now).total_seconds()/60)
+                if assistant.parse_due(task['due'])[1] is None:
+                    lines=f"It is due {assistant.describe_due(task['due'])}."
+                elif minutes>0:
+                    hours,mins=divmod(minutes,60)
+                    left=' and '.join(b for b in ((f'{hours} hour'+('s' if hours!=1 else '')) if hours else '',
+                                                  (f'{mins} minute'+('s' if mins!=1 else '')) if mins else '') if b)
+                    lines=f"It is due at {assistant.fmt_clock(due.time())}, in {left}."
+                else:
+                    lines=f"It was due at {assistant.fmt_clock(due.time())}."
+            item={'kind':'reminder','name':'','uid':None,'todo_id':reminder.get('todo_id'),'text':text,
+                  'head':f'Reminder: {text}','lines':lines,'face':'determined','task':bool(task and not task['done'])}
+        self.urgent(item)
+
+    def reminder_answer(self,answer):
+        reply=self.reply or {}
+        todo_id=reply.get('todo_id')
+        self.dismiss()
+        store=self.app.store
+        try:
+            if answer=='again':
+                store.add_reminder(reply.get('text','Your reminder'),datetime.now().astimezone()+timedelta(minutes=10),
+                                   'remind',todo_id)
+                self.app.message.set('I will remind you again in 10 minutes.')
+            elif answer=='done' and todo_id is not None:
+                store.set_todo_done(todo_id);store.set_todo_status(todo_id,None)
+                self.app.todos_changed(ticked=True)
+                self.note('Well done! That one is finished.','One less thing to carry today.',face='proud')
+            elif answer=='not yet' and todo_id is not None:
+                store.set_todo_status(todo_id,'not done yet')
+                store.add_reminder(('Submit: ' if reply.get('submit') else '')+reply.get('text','Your task'),
+                                   datetime.now().astimezone()+timedelta(minutes=15),'check',todo_id)
+                self.app.todos_changed()
+                self.mail.append({'kind':'late','name':'','uid':None,'todo_id':todo_id,'face':'determined',
+                                  'head':'Then go for it now. You can do this.',
+                                  'lines':'I will check again in 15 minutes. If you need more time, you can move the deadline.'})
+                self.deliver_mail()
+        except (ValueError,sqlite3.Error,OSError) as error:
+            self.app.message.set(str(error))
 
     def soon_answer(self,answer):
         """The answer to "How is it going?": done, on track, or running behind."""
@@ -1377,6 +1447,23 @@ class Companion:
                 button(row,'Done!',lambda:self.soon_answer('done'),primary=True).pack(side='left',fill='x',expand=True)
                 button(row,'On track',lambda:self.soon_answer('on track')).pack(side='left',padx=(6,0))
                 button(row,'Running behind',lambda:self.soon_answer('behind')).pack(side='left',padx=(6,0))
+            elif reply and reply['kind']=='reminder':
+                row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
+                if reply.get('task'):
+                    button(row,'Done!',lambda:self.reminder_answer('done'),primary=True).pack(side='left',fill='x',expand=True)
+                    button(row,'Thanks',self.dismiss).pack(side='left',padx=(6,0))
+                else:
+                    button(row,'Thanks, MOODI',self.dismiss,primary=True).pack(side='left',fill='x',expand=True)
+                button(row,'Again in 10 min',lambda:self.reminder_answer('again')).pack(side='left',padx=(6,0))
+            elif reply and reply['kind']=='check':
+                row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
+                button(row,'Yes, submitted!' if reply.get('submit') else 'Yes, done!',lambda:self.reminder_answer('done'),
+                       primary=True).pack(side='left',fill='x',expand=True)
+                button(row,'Not yet',lambda:self.reminder_answer('not yet')).pack(side='left',padx=(6,0))
+            elif reply and reply['kind']=='late':
+                row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
+                button(row,'Okay',self.dismiss,primary=True).pack(side='left',fill='x',expand=True)
+                button(row,'Move the deadline',self.move_deadline).pack(side='left',padx=(6,0))
             elif reply and reply['kind']=='behind':
                 row=tk.Frame(frame,bg=CARD);row.pack(fill='x')
                 button(row,'Move the deadline',self.move_deadline,primary=True).pack(side='left',fill='x',expand=True)
@@ -1428,6 +1515,17 @@ class Companion:
             self.app.send_to_friend_named(kind,name,self.status.set)
             return
         text=self.quick_update()
+        if assistant.is_reminder_request(text):
+            # "Remind me in 5 minutes and make sure I submitted at the deadline": set, nothing else saved.
+            message=self.app.set_reminder(text)
+            if message.startswith('Okay') or message.startswith('I put'):
+                self.draft=''
+                if self.update_box and self.update_box.winfo_exists():self.update_box.delete('1.0','end')
+                self.make_face('happy',3)
+            else:
+                self.make_face('confused',3)
+            self.status.set(message)
+            return
         if assistant.is_question(text):
             # "Did I tell you about the proposal?": an answer from the journal, nothing is saved.
             self.make_face('thinking',1.2)

@@ -124,6 +124,11 @@ class Store:
             if name not in columns:
                 with self.db:
                     self.db.execute(f'ALTER TABLE todos ADD COLUMN {name} TEXT')
+        # Reminders the user asked for (0.27): "remind me in 5 minutes", "make sure I submitted
+        # at the deadline". kind is 'remind' or 'check'; at is local time, 'YYYY-MM-DDTHH:MM:SS'.
+        with self.db:
+            self.db.execute('CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY, todo_id INTEGER, '
+                            'text TEXT NOT NULL, kind TEXT NOT NULL, at TEXT NOT NULL, created_at TEXT NOT NULL, done_at TEXT)')
         if sys.platform != 'win32':
             self.path.chmod(0o600)
 
@@ -224,6 +229,12 @@ class Store:
             due = self._due(due)
             # A new deadline gets its own reminder.
             self.db.execute('UPDATE todos SET reminded_at=NULL, status=NULL WHERE id=? AND due IS NOT ?', (todo_id, due))
+            row = self.db.execute('SELECT due IS NOT ? FROM todos WHERE id=?', (due, todo_id)).fetchone()
+            if due and row is not None and row[0] == 1:
+                # "Make sure I submitted at the deadline" follows the deadline when it moves.
+                at = due if 'T' in due else due + 'T18:00'
+                self.db.execute("UPDATE reminders SET at=? WHERE todo_id=? AND kind='check' AND done_at IS NULL",
+                                (at + (':00' if len(at) == 16 else ''), todo_id))
             changed = self.db.execute('UPDATE todos SET text=?, due=? WHERE id=?', (text, due, todo_id)).rowcount
         if not changed:
             raise ValueError('That task is no longer on the list.')
@@ -266,6 +277,39 @@ class Store:
                 found.append(task)
         return found
 
+    # ---- reminders the user asked for -------------------------------------------------
+    @staticmethod
+    def _local(when: datetime) -> str:
+        if when.tzinfo is not None:
+            when = when.astimezone().replace(tzinfo=None)
+        return when.replace(microsecond=0).isoformat(timespec='seconds')
+
+    def add_reminder(self, text: str, at: datetime, kind: str = 'remind', todo_id: int | None = None) -> int:
+        if kind not in ('remind', 'check'):
+            raise ValueError('Unknown kind of reminder.')
+        text = ' '.join(str(text or 'Your reminder').split())[:200] or 'Your reminder'
+        with self.db:
+            return self.db.execute('INSERT INTO reminders(todo_id,text,kind,at,created_at) VALUES (?,?,?,?,?)',
+                                   (todo_id, text, kind, self._local(at), datetime.now().astimezone().isoformat())).lastrowid
+
+    def due_reminders(self, now: datetime | None = None) -> list[dict]:
+        """Reminders whose time has come and that were not given yet, earliest first."""
+        now = self._local(now or datetime.now().astimezone())
+        return [dict(r) for r in self.db.execute(
+            'SELECT * FROM reminders WHERE done_at IS NULL AND at<=? ORDER BY at,id', (now,))]
+
+    def pending_reminders(self) -> list[dict]:
+        return [dict(r) for r in self.db.execute('SELECT * FROM reminders WHERE done_at IS NULL ORDER BY at,id')]
+
+    def finish_reminder(self, reminder_id: int, when: datetime | None = None):
+        with self.db:
+            self.db.execute('UPDATE reminders SET done_at=? WHERE id=?',
+                            ((when or datetime.now().astimezone()).isoformat(), reminder_id))
+
+    def todo(self, todo_id: int) -> dict | None:
+        row = self.db.execute('SELECT * FROM todos WHERE id=?', (todo_id,)).fetchone()
+        return dict(row, done=row['done_at'] is not None) if row else None
+
     def mark_reminded(self, todo_id: int, when: datetime | None = None):
         with self.db:
             self.db.execute('UPDATE todos SET reminded_at=? WHERE id=?',
@@ -286,6 +330,7 @@ class Store:
     def delete_todo(self, todo_id: int):
         with self.db:
             self.db.execute('DELETE FROM todos WHERE id=?', (todo_id,))
+            self.db.execute('DELETE FROM reminders WHERE todo_id=? AND done_at IS NULL', (todo_id,))
 
     def clear_done_todos(self) -> int:
         """Take finished tasks off the to-do list. They stay in the journal, so the

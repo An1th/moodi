@@ -100,6 +100,11 @@ def main():
             ask.window.destroy();settle()
             # 6. Deadlines: the first visit of the day lists them, and only once.
             store.add_todo('Pay the rent',due=today)
+            # MOODI's own clock (the tick) must not give today's list first: prompts paused, days cleared.
+            store.save_settings({'paused':True,'last_deadline_day':'','last_due_nudge_day':''})
+            app.settings=store.settings()
+            if c.bubble is not None:c.dismiss()
+            c.mail.clear();settle()
             calls=[];real=c.remind_deadlines
             c.remind_deadlines=lambda tasks,afternoon=False:(calls.append((tasks,afternoon)),real(tasks,afternoon))
             morning=datetime.combine(today,datetime.min.time()).astimezone().replace(hour=9)

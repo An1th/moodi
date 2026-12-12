@@ -74,6 +74,13 @@ class AskWindow:
         if not question:
             return
         self.question.set('')
+        if assistant.is_reminder_request(question):
+            message = self.app.set_reminder(question)
+            ok = message.startswith('Okay') or message.startswith('I put')
+            result = {'headline': message, 'lines': [], 'found': int(ok)}
+            self.show(question, result)
+            self.app.companion.make_face('happy' if ok else 'confused', 3)
+            return result
         try:
             result = assistant.answer(self.app.store, question)
         except (sqlite3.Error, OSError) as error:

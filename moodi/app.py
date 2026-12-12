@@ -6,6 +6,7 @@ import json
 import math
 import os
 import time
+import re
 import sqlite3
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
@@ -354,7 +355,14 @@ class TodoList(tk.Frame):
         if not self.new_task.get().strip():
             self.message.set('Write the task first.')
             return
-        from .assistant import find_due
+        from .assistant import find_due, is_reminder_request
+        if is_reminder_request(self.new_task.get()):
+            # "Submit the poster at 6 pm, remind me in 30 minutes"
+            message = self.app.set_reminder(self.new_task.get())
+            if message.startswith('Okay') or message.startswith('I put'):
+                self.new_task.set('')
+            self.message.set(message)
+            return
         due, _ = find_due(self.new_task.get())                  # "Submit the report by Friday at 5 pm" gets a deadline
         if self.guarded(lambda: self.app.store.add_todo(self.new_task.get(), due=due)):
             self.new_task.set('')
@@ -771,6 +779,7 @@ class App:
         if not self.settings['paused']:
             self.check_deadlines(now)
         self.check_due_soon(now)                         # a deadline with a time: reminded even when paused
+        self.check_reminders(now)                        # reminders the user asked for, also when paused
         self.update_next_text()
         self.tick_id = self.root.after(1000,self.tick)
 
@@ -802,6 +811,57 @@ class App:
             for task in self.store.due_soon(now):
                 self.store.mark_reminded(task['id'])
                 self.companion.remind_soon(task, now)
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+
+    def set_reminder(self, text, now=None):
+        """Set what a request like "I have a deadline at 10 pm. Remind me in 5 minutes and make sure
+        I submitted at the deadline" asks for. Returns what MOODI says back."""
+        from .assistant import parse_reminder, reminder_summary
+        now = now or datetime.now().astimezone()
+        plan = parse_reminder(text, now)
+        if plan is None:
+            return ''
+        if plan['problem']:
+            return plan['problem']
+        try:
+            todo_id = None
+            if plan['task']:
+                same = [t for t in self.store.todos() if not t['done'] and t['text'].lower() == plan['task'].lower()]
+                if same:
+                    todo_id = same[0]['id']
+                    if plan['due'] is not None:
+                        self.store.update_todo(todo_id, same[0]['text'], plan['due'])
+                else:
+                    todo_id = self.store.add_todo(plan['task'][:200], due=plan['due'])
+                    plan['added'] = True
+            if plan['remind_at']:
+                self.store.add_reminder(plan['about'], plan['remind_at'], 'remind', todo_id)
+                if todo_id is not None and isinstance(plan['due'], datetime) and \
+                        plan['remind_at'] >= plan['due'] - timedelta(minutes=75):
+                    self.store.mark_reminded(todo_id)       # your own reminder replaces the automatic hour-before one
+            if plan['check_at']:
+                about = plan['task'] or plan['about']
+                if re.search(r'submit', plan['text'], flags=re.I) and 'submit' not in about.lower():
+                    about = 'Submit: ' + about                  # so MOODI asks "Did you submit it?"
+                self.store.add_reminder(about, plan['check_at'], 'check', todo_id)
+        except (ValueError, sqlite3.Error, OSError) as error:
+            return str(error)
+        if todo_id is not None:
+            self.todos_changed()
+        return reminder_summary(plan, now.replace(tzinfo=None))
+
+    def check_reminders(self, now):
+        """Give the reminders whose time has come (a finished task needs no reminder)."""
+        if self.closed or self.companion.state in ('entering', 'exiting'):
+            return
+        try:
+            for reminder in self.store.due_reminders(now):
+                self.store.finish_reminder(reminder['id'])
+                task = self.store.todo(reminder['todo_id']) if reminder['todo_id'] is not None else None
+                if reminder['todo_id'] is not None and (task is None or task['done']):
+                    continue
+                self.companion.remind_now(reminder, task, now)
         except (sqlite3.Error, OSError, ValueError):
             pass
 

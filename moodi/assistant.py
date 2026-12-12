@@ -152,7 +152,7 @@ def find_time(text, now=None):
             found.append((m.start(), when, m.group(0).strip()))
     for m in re.finditer(r'\b(noon|midday|midnight)\b', low):
         found.append((m.start(), time(12, 0) if m.group(1) != 'midnight' else time(23, 59), m.group(0)))
-    for m in re.finditer(r"\b" + _TIME_WORDS + r"\s+(\d{1,2})(\s*o'?clock)?(?=\s*($|[,.!?;)](?!\d)|(today|tomorrow|tonight|this|next|on|and|then|so|or|in the|please|mon|tue|wed|thu|fri|sat|sun)))", low):
+    for m in re.finditer(r"\b" + _TIME_WORDS + r"\s+(\d{1,2})(\s*o'?clock)?(?=\s*($|[,.!?;)](?!\d)|(today|tomorrow|tonight|this|next|on|and|then|so|or|in the|please|to|for|mon|tue|wed|thu|fri|sat|sun)))", low):
         if not any(m.start() <= start <= m.end() for start, _, _ in found):
             when = _clock(int(m.group(2)), 0, None, low, m.end())
             if when:
@@ -569,3 +569,167 @@ def stem_text(text):
 def answer_text(result, limit=None):
     lines = result['lines'] if limit is None else result['lines'][:limit]
     return '\n'.join([result['headline']] + [f'• {line}' for line in lines])
+
+
+# ---- reminders: "Remind me in 5 minutes and make sure I submitted at the deadline" -----------
+REMIND = r"\b(remind|ping|nudge|alert)\s+me\b|\bset\s+(a\s+|an\s+)?(reminder|alarm)\b|\breminder\b"
+CHECK = (r"\bmake\s+sure\b|\bcheck\s+(on|with|in\s+with|up\s+on)\s+me\b|\bask\s+me\s+(if|whether)\b|"
+         r"\bfollow\s+up\b|\bcheck\s+(if|whether|that)\s+i\b")
+_PAST = {'submitted': 'submit', 'submited': 'submit', 'sent': 'send', 'finished': 'finish', 'done': 'do',
+         'called': 'call', 'paid': 'pay', 'emailed': 'email', 'uploaded': 'upload', 'completed': 'complete',
+         'written': 'write', 'wrote': 'write', 'booked': 'book', 'replied': 'reply', 'handed': 'hand',
+         'signed': 'sign', 'printed': 'print', 'prepared': 'prepare', 'registered': 'register', 'applied': 'apply',
+         'returned': 'return', 'did': 'do'}
+
+
+def _imperative(words):
+    """'submitted the abstract' -> 'Submit the abstract'."""
+    parts = words.split(maxsplit=1)
+    if not parts:
+        return ''
+    text = _PAST.get(parts[0].lower(), parts[0]) + (' ' + parts[1] if len(parts) > 1 else '')
+    return text[:1].upper() + text[1:]
+
+
+def is_reminder_request(text):
+    low = (text or '').lower()
+    return bool(re.search(REMIND, low) or (re.search(CHECK, low) and
+                                            (find_time(low)[0] is not None or find_date(low)[0] is not None)))
+
+
+def parse_reminder(text, now=None):
+    """Read a request like "Hey MOODI, I have a deadline at 10:00 pm. Remind me in 5 minutes
+    and make sure that I have submitted at the deadline."
+
+    Returns None when the text asks for no reminder, otherwise a dict:
+      task       the to-do to add ("Deadline at 10:00 pm"), or None
+      due        its deadline (datetime or date), or None
+      remind_at  when to remind (datetime), or None
+      check_at   when to ask whether it is done (datetime), or None
+      check      True when the user asked MOODI to make sure
+      about      what the reminder is about ("Deadline at 10:00 pm", "Drink water")
+      problem    a sentence to show when something is missing, or ''
+      text       the words as typed"""
+    if not is_reminder_request(text):
+        return None
+    now = (now or datetime.now().astimezone()).replace(tzinfo=None, microsecond=0)
+    clean = re.sub(r'^\s*(hey|hi|hello|ok|okay|dear)?\s*,?\s*moodi\s*[,!:.]?\s*', '', text.strip(), flags=re.I)
+    clean = re.sub(r'^\s*(hey|hi|hello)\s*[,!]\s*', '', clean, flags=re.I)
+    result = {'task': None, 'due': None, 'remind_at': None, 'check_at': None, 'check': False, 'about': '',
+              'problem': '', 'text': text}
+    reminder_clause, check_about, before = '', '', None
+    other = []
+    for sentence in split_sentences(clean):
+        low = sentence.lower()
+        if not re.search(REMIND, low) and not re.search(CHECK, low):
+            other.append(sentence)
+            continue
+        # "Remind me in 5 minutes and make sure that I ..." holds two requests.
+        pieces = re.split(r'\s*,?\s*\b(?:and|also|then)\b\s+(?=(?:please\s+)?(?:make\s+sure|check|ask\s+me|follow|remind|ping|nudge|alert))',
+                          sentence, flags=re.I)
+        for piece in pieces:
+            plow = piece.lower()
+            if re.search(CHECK, plow):
+                result['check'] = True
+                what = re.search(r"\b(?:make\s+sure|check)\s+(?:that\s+|if\s+|whether\s+)?(?:i|i'?ve|i\s+have)\s+"
+                                 r"(?:have\s+|had\s+)?(.+)$", piece, flags=re.I)
+                if what and not check_about:
+                    check_about = _imperative(re.sub(r'\s+(by|before|at|until|on)\s+.*$', '', what.group(1)).strip(' .!'))
+                if not re.search(r"\b(the\s+)?(deadline|due\s+time|then|it\s+is\s+due|it'?s\s+due)\b", plow):
+                    when, _ = find_due(piece, now)            # "make sure I submitted it by 10 pm"
+                    if when is not None and result['due'] is None:
+                        result['due'] = when
+            elif re.search(REMIND, plow):
+                start = re.search(REMIND, plow).start()
+                head = re.sub(r'[\s,;-]*\b(please|pls|kindly|and|so|also|can you|could you)\s*$', '', piece[:start],
+                              flags=re.I).strip(' ,;-')
+                if head:
+                    other.append(head)                          # "Deadline at 10 am, remind me at 9"
+                reminder_clause = piece[start:]
+            elif piece.strip():
+                other.append(piece)
+    # When to remind: "in 5 minutes", "at 9:30 pm", "tomorrow at 8", "30 minutes before".
+    if reminder_clause:
+        rlow = reminder_clause.lower()
+        ahead = re.search(r'\b(\d+|an?|one|two|three|half an?)\s*(hours?|hrs?|minutes?|mins?)\s+(before|earlier|ahead)\b', rlow)
+        topic = re.search(r'\b(?:to|about|that|of)\s+(.+)$', reminder_clause, flags=re.I)
+        when, _ = find_due(reminder_clause, now)
+        if ahead:
+            n = ahead.group(1)
+            n = 30 if n.startswith('half') else int(n) if n.isdigit() else NUMBER_WORDS.get(n, 1)
+            before = timedelta(hours=n) if ahead.group(2).startswith('h') and not n == 30 else timedelta(minutes=n)
+        elif isinstance(when, datetime):
+            result['remind_at'] = when
+        elif isinstance(when, date):
+            result['remind_at'] = datetime.combine(when, time(9, 0))
+        if topic:
+            about = re.sub(r'\b(in\s+(\d+|an?|one|two|three|half an?)\s*(hours?|hrs?|h|minutes?|mins?)|'
+                           r'(at|by|around)\s+\d{1,2}([:.]\d{2})?\s*([ap]\.?\s?m\.?)?|today|tonight|tomorrow|'
+                           r'(at|by)\s+(noon|midday|midnight))\b', '', topic.group(1), flags=re.I)
+            about = re.sub(r'\s+', ' ', about).strip(' .,!?')
+            if about and not re.match(r'^(it|this|that|the deadline)$', about, flags=re.I):
+                result['about'] = about[:1].upper() + about[1:]
+    # The deadline comes from the other sentences ("I have a deadline at 10:00 pm").
+    for sentence in other:
+        when, words = find_due(sentence, now)
+        if when is not None:
+            if isinstance(when, datetime) and re.match(r'in\s', words or ''):
+                # "a deadline in 10 min" becomes "a deadline at 10:00 pm", which stays true.
+                sentence = sentence.replace(words, f'at {fmt_clock(when.time())}' +
+                                            ('' if when.date() == now.date() else f' {describe_due(when.date(), now.date())}'))
+            result['task'] = task_text(sentence)
+            result['due'] = when
+            break
+    if result['task'] is None and other:
+        joined = ' '.join(s.strip() for s in other if s.strip())
+        if joined and classify(joined) == 'task':
+            result['task'] = task_text(joined)
+    if result['task'] is None and result['check'] and check_about and \
+            not re.match(r'^(it|this|that|do|do it|finish it|submit it|do that)$', check_about, flags=re.I):
+        result['task'] = check_about                            # "make sure I submitted the abstract by 11 pm"
+    if result['task'] and not result['about']:
+        result['about'] = result['task']
+    result['about'] = result['about'] or 'Your reminder'
+    due_at = due_datetime(result['due']) if result['due'] is not None else None
+    if before and due_at:
+        result['remind_at'] = due_at - before
+    if result['remind_at'] is None and reminder_clause:
+        if isinstance(result['due'], datetime):
+            result['remind_at'] = result['due'] - timedelta(hours=1)   # "remind me" with only a deadline
+        elif not result['check']:
+            result['problem'] = 'When should I remind you? For example "in 10 minutes" or "at 9:30 pm".'
+    if result['check']:
+        if isinstance(result['due'], datetime):
+            result['check_at'] = result['due']
+        elif isinstance(result['due'], date):
+            result['check_at'] = datetime.combine(result['due'], time(18, 0))   # a whole day: ask at 6 pm
+        elif not result['problem']:
+            result['problem'] = 'When is it due? For example "at 10 pm" or "tomorrow at 9".'
+    for key in ('remind_at', 'check_at'):
+        if result[key] and result[key] < now - timedelta(minutes=1) and not result['problem']:
+            result['problem'] = f"That time has already passed ({fmt_clock(result[key].time())})."
+    return result
+
+
+def reminder_summary(plan, now=None):
+    """What MOODI says back: 'Okay! I'll remind you at 5:05 pm, and at 10:00 pm I'll check that you submitted it.'"""
+    now = (now or datetime.now().astimezone()).replace(tzinfo=None)
+    today = now.date()
+    bits = []
+    if plan.get('added'):
+        bits.append(f"I put \"{plan['task']}\" on your list" +
+                    (f", due {describe_due(plan['due'], today, now)}" if plan['due'] else '') + '.')
+    when = []
+    if plan['remind_at']:
+        about = '' if plan.get('added') or plan['about'] == 'Your reminder' else \
+            f" to {plan['about'][:1].lower() + plan['about'][1:]}"
+        day = '' if plan['remind_at'].date() == today else f" {describe_due(plan['remind_at'].date(), today)}"
+        when.append(f"I'll remind you{about} at {fmt_clock(plan['remind_at'].time())}{day}")
+    if plan.get('check_at'):
+        done = 'you submitted it' if re.search(r'submit', plan.get('text', ''), flags=re.I) else 'it is done'
+        day = '' if plan['check_at'].date() == today else f" {describe_due(plan['check_at'].date(), today)}"
+        when.append(f"at {fmt_clock(plan['check_at'].time())}{day} I'll check that {done}")
+    if when:
+        sentence = ', and '.join(when) + '.'
+        bits.append(('Okay! ' if not bits else '') + sentence[:1].upper() + sentence[1:])
+    return ' '.join(bits)
