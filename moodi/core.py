@@ -33,7 +33,7 @@ DEFAULT_SETTINGS = {
     'surprise_visits': True,
     'stay_on_screen': True,
     'flying_kisses': True,        # a flying kiss with hearts every two hours (0.28)
-    'pointer_play': True,         # waves, giggles when tickled and plays catch with the pointer (0.29)
+    'pointer_play': True,         # waves and giggles when tickled (0.29)
     'last_deadline_day': '',      # the day MOODI last listed the deadlines (first visit of the day)
     'last_due_nudge_day': '',     # the day of the afternoon reminder about what is due today
 }

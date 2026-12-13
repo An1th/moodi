@@ -82,8 +82,7 @@ STYLE = {
 }
 ACTION_MS = {'land': 420, 'wave': 1100, 'hop': 420, 'jump': 900, 'dance': 3600, 'love': 1500, 'turn': 320,
              'lie': 1100, 'getup': 900, 'cloudlie': 1700, 'cloudup': 1300, 'sitdown': 1100, 'standup': 900,
-             'stretch': 1000, 'kiss': 2200, 'tickle': 1500, 'catch': 760, 'caught': 1300, 'miss': 1100,
-             'turnback': 320}
+             'stretch': 1000, 'kiss': 2200, 'tickle': 1500}
 BELLY_HANDS = ((8, -10), (8, -10))   # lying on its back (0.25): hands resting on the tummy
 # Ways to rest: the action that starts it and the one that ends it.
 REST_ACTIONS = {'lie': ('lie', 'getup'), 'cloud': ('cloudlie', 'cloudup'), 'meditate': ('sitdown', 'standup')}
@@ -278,9 +277,6 @@ def action_pose(P, name, u):
     elif name == 'turn':
         # Turn from facing the user to the side, ready to walk off.
         P.update(bob=0, tilt=0, eyes=EYES_OPEN, profile=ease(u), look=1)
-    elif name == 'turnback':
-        # (0.29) Turn from the side back round to face the user (after running, before a leap).
-        P.update(bob=0, tilt=0, eyes=EYES_OPEN, profile=1 - ease(u), look=1 - ease(u))
     elif name == 'hop':
         P['tilt'] = 0
         if u < .25:                                          # crouch
@@ -365,34 +361,6 @@ def action_pose(P, name, u):
                  jump=4*k*abs(math.sin(u*math.pi*5)), bob=0, look=0, droop=0, yawn=0)
         P['f1'] = (-2*k*abs(wiggle), 3*k); P['f2'] = (2*k*abs(wiggle), 3*k)     # knees in, wriggling
         P['face'] = 'laughing'
-    elif name == 'catch':
-        # (0.29) Reaching up to catch the pointer: a crouch, both arms up, hands closing at the top.
-        P.update(bob=0, look=0, droop=0, yawn=0, tilt=0)
-        if u < .3:                                           # crouch, arms back
-            k = ease(u/.3)
-            P.update(sy=1 - .12*k, sx=1 + .08*k, nod=4*k, h1=(-6*k, 6*k), h2=(6*k, 6*k))
-            P['face'] = 'excited'
-        elif u < .75:                                        # stretch up, hands coming together
-            k = ease((u-.3)/.45)
-            P.update(sy=.88 + .2*k, sx=1.08 - .12*k, nod=4 - 9*k,
-                     h1=(-6 + (-10 + 6)*k, 6 - 72*k), h2=(6 + (10 - 6)*k, 6 - 72*k), spark=1 + int(u*9) % 3)
-            P['face'] = 'excited'
-        else:                                                # hands closed, pulled in to the chest
-            k = ease((u-.75)/.25)
-            P.update(sy=1.08 - .08*k, sx=.96 + .04*k, nod=-5 + 5*k,
-                     h1=(-10 + 27*k, -66 + 52*k), h2=(10 - 27*k, -66 + 52*k))
-            P['face'] = 'amazed'
-    elif name == 'caught':
-        # (0.29) Got it! Hugging the pointer, laughing and hopping.
-        hop = abs(math.sin(u*math.pi*3))
-        P.update(h1=(17, -14), h2=(-17, -14), jump=7*hop*e, sy=1 + .04*hop, sx=1 - .03*hop, nod=-3*hop,
-                 tilt=4*math.sin(u*math.pi*2), bob=0, look=0, droop=0, spark=1 + int(u*12) % 3)
-        P['face'] = 'laughing'
-    elif name == 'miss':
-        # (0.29) Missed it: a little shrug, palms up, and a pout.
-        k = ease(min(1, u*4, (1-u)*3))
-        P.update(h1=(-20*k, -18*k), h2=(20*k, -18*k), tilt=6*k, nod=3*k, sy=1 - .03*k, bob=0, look=0)
-        P['face'] = 'confused' if u < .5 else 'jealous'
     elif name == 'cloudlie':
         # A little cloud puffs up under MOODI, which lies down on it and floats up.
         c = ease(min(1, u/.35))

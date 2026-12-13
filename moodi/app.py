@@ -979,8 +979,6 @@ class App:
         try:
             self.store.save_settings({'pointer_play':self.play_var.get()})
             self.settings = self.store.settings()
-            if not self.settings['pointer_play'] and self.companion.chasing:
-                self.companion.end_chase(False, quiet=True)
         except (sqlite3.Error, OSError, ValueError) as error:
             self.play_var.set(self.settings['pointer_play'])
             messagebox.showerror('Could not save settings', str(error), parent=self.root)
